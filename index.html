@@ -2301,7 +2301,7 @@
         function startPenStroke(point, pressure) { 
             ensurePaintLayer(); clearLasso(); let p = pressure; if (App.penDrawMode === 'line') p = 0.5;
             App.currentPoints = [{ x: point.x, y: point.y, pressure: p }]; App.lastPressure = p; App.lastRawPoint = null; App.strokeSegStart = 0; App.frozenSegPaths = []; App.modeler = (App.penDrawMode === 'line') ? null : makeSpringModeler(view.zoom); if (App.modeler) App.modeler.reset(point, p, performance.now()); App.prevRawPoint = { x: point.x, y: point.y }; 
-            App.currentPath = new Path({ fillColor: App.strokeColor, opacity: App.strokeOpacity, blendMode: App.penType === 'highlighter' ? 'multiply' : 'normal', insert: true }); 
+            App.currentPath = new CompoundPath({ fillColor: App.strokeColor, opacity: App.strokeOpacity, blendMode: App.penType === 'highlighter' ? 'multiply' : 'normal', insert: true }); 
             App.currentPath.fillRule = 'nonzero';
         }
         function scheduleRenderStroke() {
@@ -2360,7 +2360,7 @@
                 App.currentPath.pathData = segmentPathData(segPts, App.strokeSegStart === 0, false);
                 App.frozenSegPaths.push(App.currentPath);
                 App.strokeSegStart += FREEZE - OVERLAP;
-                App.currentPath = new Path({ fillColor: App.strokeColor, opacity: App.strokeOpacity, blendMode: App.penType === 'highlighter' ? 'multiply' : 'normal', insert: true });
+                App.currentPath = new CompoundPath({ fillColor: App.strokeColor, opacity: App.strokeOpacity, blendMode: App.penType === 'highlighter' ? 'multiply' : 'normal', insert: true });
                 App.currentPath.fillRule = 'nonzero';
             }
         }
@@ -2384,7 +2384,7 @@
             renderCurrentStroke(true); 
             const mergedData = [...(App.frozenSegPaths||[]).map(p => p.pathData), App.currentPath.pathData].filter(Boolean).join(' ');
             (App.frozenSegPaths||[]).forEach(p => p.remove()); App.frozenSegPaths = [];
-            const normalized = new Path({ pathData: mergedData, insert: false });
+            const normalized = new CompoundPath({ pathData: mergedData, insert: false }); // CompoundPath: Path would connect segment subpaths and fill the stroke interior
             
             if (App.currentPath) {
                 App.currentPath.remove(); 
@@ -2432,6 +2432,17 @@
                 if (!isPathLike) { if (eb.contains(item.bounds.center) || item.bounds.intersects(eb)) item.remove(); continue; }
                 if (!item.intersects(eraserItem) && !eraserItem.contains(item.position) && !item.contains(eraserItem.position)) continue;
                 if (App.eraserMode === 'object') item.remove();
+                else if (item instanceof CompoundPath) { // per-child subtract: boolean on overlapping subpaths eats stroke parts
+                    const pieces = [];
+                    for (const child of [...item.children]) {
+                        if (!child.bounds.intersects(eb)) { pieces.push(child.clone({ insert: false })); continue; }
+                        const r = child.clone({ insert: false }).subtract(eraserItem);
+                        if (r instanceof CompoundPath) pieces.push(...r.removeChildren().filter(c => Math.abs(c.area) > 2));
+                        else if (Math.abs(r.area) > 2) pieces.push(r);
+                    }
+                    const { fillColor, opacity, blendMode } = item; item.remove();
+                    if (pieces.length) { const merged = new CompoundPath({ children: pieces }); merged.fillRule = 'nonzero'; merged.fillColor = fillColor; merged.opacity = opacity; merged.blendMode = blendMode; merged.data = { uid: uid() }; paintLayer.addChild(merged); }
+                }
                 else { const result = item.subtract(eraserItem); const oldData = item.data; item.remove(); const chunks = separateDisjointPaths(result); for (let c of chunks) { c.fillColor = item.fillColor; c.opacity = item.opacity; c.blendMode = item.blendMode; c.data = { uid: uid() }; if (Math.abs(c.area) > 2) paintLayer.addChild(c); } if (result !== chunks[0] && result.parent) result.remove(); }
             }
         }
