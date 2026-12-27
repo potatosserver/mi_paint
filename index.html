@@ -2110,7 +2110,7 @@
                 if (sub.classList.contains('visible')) { sub.classList.remove('visible'); } else { updateSubToolbar(); sub.classList.add('visible'); }
             } else {
                 if (App.mode === 'lasso' && m !== 'lasso') clearLasso();
-                if (App.currentPath) { App.currentPath.remove(); App.currentPath = null; App.currentPoints = []; (App.frozenSegPaths||[]).forEach(p=>p.remove()); App.frozenSegPaths = []; } if (App.shapePath) { App.shapePath.remove(); App.shapePath = null; } hideTextEditor();
+                if (App.currentPath) { App.currentPath.remove(); App.currentPath = null; App.currentPoints = []; (App.frozenSegPaths||[]).forEach(p=>p.remove()); App.frozenSegPaths = []; App.modeler = null; } if (App.shapePath) { App.shapePath.remove(); App.shapePath = null; } hideTextEditor();
                 App.mode = m;
                 document.querySelectorAll('.main-tools .btn').forEach(b => b.classList.remove('active'));
                 const map = {hand:'tool-hand', pen:'tool-pen', eraser:'tool-eraser', 'eraser-rect':'tool-eraser-rect', lasso:'tool-lasso', laser:'tool-laser', shape:'tool-shape', text:'tool-text'};
@@ -2170,11 +2170,12 @@
                 if (App.mode !== 'laser' && !isPointAllowed(currentP)) { if (App.mode === 'pen' && App.currentPath) finalizeStroke(); return; }
                 if (App.mode === 'pen' && App.currentPath) { 
                     if (App.penDrawMode === 'line') { const pt = view.viewToProject(new Point(e.clientX, e.clientY)); const start = App.currentPoints[0]; App.currentPoints = [start, { x: pt.x, y: pt.y, pressure: 0.5 }]; } 
-                    else { const minDist = 3.5 / view.zoom; rawEvents.forEach(evt => { let pt = view.viewToProject(new Point(evt.clientX, evt.clientY)); const nowT = performance.now(); if (App.filtX) pt = new Point(App.filtX(pt.x, nowT), App.filtY(pt.y, nowT)); App.lastSmoothPoint = { x: pt.x, y: pt.y }; let pressure = getInputPressure(evt, pt, lastP, App.lastPointTime); if (App.filtP) pressure = Math.max(0, Math.min(1, App.filtP(pressure, nowT))); App.lastRawPoint = { x: pt.x, y: pt.y, pressure: pressure }; const last = App.currentPoints[App.currentPoints.length - 1]; if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= minDist) { App.currentPoints.push({ x: pt.x, y: pt.y, pressure: pressure }); App.lastPressure = pressure; } App.lastPointTime = Date.now(); }); }
+                    else { const minDist = 3.5 / view.zoom; rawEvents.forEach(evt => { const rawPt = view.viewToProject(new Point(evt.clientX, evt.clientY)); const pressure = getInputPressure(evt, rawPt, App.prevRawPoint ? new Point(App.prevRawPoint) : lastP, App.lastPointTime); App.prevRawPoint = { x: rawPt.x, y: rawPt.y }; App.lastRawPoint = { x: rawPt.x, y: rawPt.y, pressure: pressure }; const pt = App.modeler ? App.modeler.update(rawPt, pressure, evt.timeStamp || performance.now()) : { x: rawPt.x, y: rawPt.y, pressure: pressure }; const last = App.currentPoints[App.currentPoints.length - 1]; if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= minDist) { App.currentPoints.push(pt); App.lastPressure = pt.pressure; } App.lastPointTime = Date.now(); }); }
                     App.predictedPoint = null;
-                    if (App.penDrawMode !== 'line' && e.getPredictedEvents) {
-                        const preds = e.getPredictedEvents();
-                        if (preds && preds.length) { const pe = preds[preds.length - 1]; const pp = view.viewToProject(new Point(pe.clientX, pe.clientY)); const last = App.currentPoints[App.currentPoints.length - 1]; if (last && Math.hypot(pp.x - last.x, pp.y - last.y) <= 40 / view.zoom) App.predictedPoint = { x: pp.x, y: pp.y, pressure: App.lastPressure != null ? App.lastPressure : 0.5 }; }
+                    if (App.penDrawMode !== 'line' && App.modeler) {
+                        const pp = App.modeler.predicted(28);
+                        const last = App.currentPoints[App.currentPoints.length - 1];
+                        if (pp && last) { const d = Math.hypot(pp.x - last.x, pp.y - last.y); const cap = 40 / view.zoom; App.predictedPoint = d <= cap ? pp : { x: last.x + (pp.x - last.x) * cap / d, y: last.y + (pp.y - last.y) * cap / d, pressure: pp.pressure }; }
                     }
                     scheduleRenderStroke();
                 }
@@ -2207,25 +2208,92 @@
             let pl = project.layers.find(l => l.name === 'paint'); if(!pl) { pl = new Layer(); pl.name = 'paint'; } pl.activate(); return pl;
         }
 
-        // One Euro filter: strong smoothing when slow (kills zoomed-in jitter), responsive when fast
-        function makeOneEuro(minCutoff, beta) {
-            let xPrev = null, dxPrev = 0, tPrev = null;
-            const alpha = (cutoff, dt) => { const tau = 1 / (2 * Math.PI * cutoff); return 1 / (1 + tau / dt); };
-            return (x, t) => {
-                if (xPrev === null) { xPrev = x; tPrev = t; return x; }
-                const dt = Math.max(1, t - tPrev) / 1000; tPrev = t;
-                const dx = (x - xPrev) / dt;
-                const aD = alpha(1.0, dt);
-                dxPrev = aD * dx + (1 - aD) * dxPrev;
-                const cutoff = minCutoff + beta * Math.abs(dxPrev);
-                const a = alpha(cutoff, dt);
-                xPrev = a * x + (1 - a) * xPrev;
-                return xPrev;
-            };
+        // Spring-mass stroke modeler (Google Ink Stroke Modeler style), input side only.
+        // The pen tip is a physical mass pulled by a spring toward the raw input point;
+        // rendering (perfect-freehand + segment freeze) is unchanged, strokes stay vector
+        // Paths that the eraser can subtract and the lasso can move.
+        // Slow writing -> soft spring (jitter cannot move the mass) + wobble target smoothing;
+        // fast writing -> stiff spring + relative damping (damping vs target velocity, so
+        // steady-state lag ~0 and corners are not trailed). Zoomed-in slow writing softens
+        // the spring further (omega / sqrt(zoom)).
+        function makeSpringModeler(zoom) {
+            const omegaSlow = 40 / Math.sqrt(Math.max(1, zoom));
+            const omegaFast = 90, zeta = 0.95, relDamp = 0.85;
+            const speedFloor = 40, speedCeil = 220; // screen px/s (smoothed speed)
+            const wobbleTau = 0.025; // s, wobble-smoother target low-pass at low speed
+            const omegaP = 55; // pressure spring
+            let pos = null, vel = { x: 0, y: 0 }, prevTarget = null, wobbleTarget = null;
+            let targetVel = { x: 0, y: 0 }, lastT = null, pState = null, pVel = 0;
+            function reset(pt, pressure, t) {
+                pos = { x: pt.x, y: pt.y }; vel = { x: 0, y: 0 };
+                prevTarget = { x: pt.x, y: pt.y }; wobbleTarget = { x: pt.x, y: pt.y };
+                targetVel = { x: 0, y: 0 }; lastT = t; pState = pressure; pVel = 0;
+                return { x: pos.x, y: pos.y, pressure: pState };
+            }
+            function update(raw, rawPressure, t) {
+                if (!pos) return reset(raw, rawPressure, t);
+                let dt = (t - lastT) / 1000; lastT = t;
+                if (!(dt > 0)) dt = 0.001;
+                dt = Math.min(dt, 0.05);
+                const aV = 1 - Math.exp(-dt / 0.03);
+                targetVel.x += ((raw.x - prevTarget.x) / dt - targetVel.x) * aV;
+                targetVel.y += ((raw.y - prevTarget.y) / dt - targetVel.y) * aV;
+                const speed = Math.hypot(targetVel.x, targetVel.y) * zoom; // smoothed: jitter must not read as fast
+                const u = Math.min(1, Math.max(0, (speed - speedFloor) / (speedCeil - speedFloor)));
+                const omega = omegaSlow + (omegaFast - omegaSlow) * u * u * (3 - 2 * u);
+                const steps = Math.max(1, Math.ceil(dt / (1 / 240))); // fixed 1/240s substeps
+                const h = dt / steps;
+                for (let i = 0; i < steps; i++) {
+                    const f = (i + 1) / steps;
+                    let tx = prevTarget.x + (raw.x - prevTarget.x) * f;
+                    let ty = prevTarget.y + (raw.y - prevTarget.y) * f;
+                    if (u < 1) {
+                        const a = 1 - Math.exp(-h / (wobbleTau * (1 - u) + 0.004));
+                        wobbleTarget.x += (tx - wobbleTarget.x) * a;
+                        wobbleTarget.y += (ty - wobbleTarget.y) * a;
+                        tx = wobbleTarget.x + (tx - wobbleTarget.x) * u;
+                        ty = wobbleTarget.y + (ty - wobbleTarget.y) * u;
+                    } else { wobbleTarget.x = tx; wobbleTarget.y = ty; }
+                    const ax = omega * omega * (tx - pos.x) + 2 * zeta * omega * (relDamp * targetVel.x - vel.x);
+                    const ay = omega * omega * (ty - pos.y) + 2 * zeta * omega * (relDamp * targetVel.y - vel.y);
+                    vel.x += ax * h; vel.y += ay * h;
+                    pos.x += vel.x * h; pos.y += vel.y * h;
+                    const ap = omegaP * omegaP * (rawPressure - pState) - 2 * omegaP * pVel;
+                    pVel += ap * h; pState += pVel * h;
+                }
+                prevTarget = { x: raw.x, y: raw.y };
+                return { x: pos.x, y: pos.y, pressure: Math.max(0, Math.min(1, pState)) };
+            }
+            // Pen-up: let the mass settle onto the last raw point, appending the catch-up
+            // tail. Stops instead of overshooting past the lift point.
+            function finish(raw, rawPressure, t, minDist) {
+                targetVel = { x: 0, y: 0 };
+                const out = []; let tt = t, prevD = Infinity;
+                for (let i = 0; i < 40; i++) {
+                    tt += 1000 / 60;
+                    const pt = update(raw, rawPressure, tt);
+                    const d = Math.hypot(raw.x - pt.x, raw.y - pt.y);
+                    if (d > prevD + 0.01) break;
+                    if ((raw.x - pt.x) * vel.x + (raw.y - pt.y) * vel.y < 0 && d > minDist * 0.25) break;
+                    prevD = d;
+                    if (!out.length || Math.hypot(pt.x - out[out.length - 1].x, pt.y - out[out.length - 1].y) >= minDist * 0.5) out.push(pt);
+                    if (d < minDist * 0.25) break;
+                }
+                const last = out[out.length - 1];
+                if (!last || Math.hypot(raw.x - last.x, raw.y - last.y) > 0.01) out.push({ x: raw.x, y: raw.y, pressure: Math.max(0, Math.min(1, pState)) });
+                return out;
+            }
+            // Velocity extrapolation to hide the model's small lag while drawing.
+            function predicted(horizonMs) {
+                if (!pos) return null;
+                const h = (horizonMs || 28) / 1000;
+                return { x: pos.x + vel.x * h, y: pos.y + vel.y * h, pressure: Math.max(0, Math.min(1, pState)) };
+            }
+            return { reset, update, finish, predicted };
         }
         function startPenStroke(point, pressure) { 
             ensurePaintLayer(); clearLasso(); let p = pressure; if (App.penDrawMode === 'line') p = 0.5;
-            App.currentPoints = [{ x: point.x, y: point.y, pressure: p }]; App.lastPressure = p; App.lastRawPoint = null; App.strokeSegStart = 0; App.frozenSegPaths = []; App.lastSmoothPoint = { x: point.x, y: point.y }; App.filtX = makeOneEuro(1.2, 0.6 / view.zoom); App.filtY = makeOneEuro(1.2, 0.6 / view.zoom); App.filtP = makeOneEuro(1.5, 0.5); App.filtX(point.x, performance.now()); App.filtY(point.y, performance.now()); App.filtP(p, performance.now()); 
+            App.currentPoints = [{ x: point.x, y: point.y, pressure: p }]; App.lastPressure = p; App.lastRawPoint = null; App.strokeSegStart = 0; App.frozenSegPaths = []; App.modeler = (App.penDrawMode === 'line') ? null : makeSpringModeler(view.zoom); if (App.modeler) App.modeler.reset(point, p, performance.now()); App.prevRawPoint = { x: point.x, y: point.y }; 
             App.currentPath = new Path({ fillColor: App.strokeColor, opacity: App.strokeOpacity, blendMode: App.penType === 'highlighter' ? 'multiply' : 'normal', insert: true }); 
             App.currentPath.fillRule = 'nonzero';
         }
@@ -2268,7 +2336,8 @@
         // Robust stroke finalized - direct cloning bypassing buggy boolean operations
         function finalizeStroke() {
             App.predictedPoint = null;
-            if (App.penDrawMode !== 'line' && App.lastRawPoint) { const last = App.currentPoints[App.currentPoints.length - 1]; if (!last || Math.hypot(App.lastRawPoint.x - last.x, App.lastRawPoint.y - last.y) > 0.01) App.currentPoints.push(App.lastRawPoint); App.lastRawPoint = null; }
+            if (App.penDrawMode !== 'line' && App.lastRawPoint) { if (App.modeler) { App.modeler.finish(App.lastRawPoint, App.lastRawPoint.pressure, performance.now(), 3.5 / view.zoom).forEach(pt => App.currentPoints.push(pt)); } else { const last = App.currentPoints[App.currentPoints.length - 1]; if (!last || Math.hypot(App.lastRawPoint.x - last.x, App.lastRawPoint.y - last.y) > 0.01) App.currentPoints.push(App.lastRawPoint); } App.lastRawPoint = null; }
+            App.modeler = null;
             if (App.penDrawMode === 'line' && App.currentPoints.length === 1) { 
                 const p = App.currentPoints[0]; 
                 App.currentPoints.push({ x: p.x, y: p.y, pressure: 0.5 }); 
