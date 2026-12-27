@@ -2224,19 +2224,28 @@
             };
         }
         // === StrokeEngine start ===
-        // Append-only incremental stroke engine.
-        // A Catmull-Rom segment is committed (its outline vertices frozen forever)
-        // as soon as the following point arrives; only the last 1-2 segments are
-        // provisional. Earlier shape therefore cannot change by construction.
+        // Append-only incremental stroke engine, union-fill rendering.
+        // A Catmull-Rom segment is committed (frozen forever) as soon as the
+        // following point arrives; only the last 1-2 segments are provisional.
+        // Fill is NOT one offset-outline polygon: that self-intersects at
+        // hairpin turns and nonzero winding cancels the inner wedge, leaving
+        // white slits. Instead each sample interval emits its own quad
+        // subpath (adjacent quads share an edge, so the union can never have
+        // a gap; overlaps only add coverage) plus a disc stamp at sharp
+        // direction changes and caps. All subpaths live in ONE Path, so the
+        // canvas fills the union once: opacity/multiply apply once, overlaps
+        // do not darken.
         function createStrokeEngine(opts) {
             const size = opts.size, thinning = opts.thinning || 0, zoom = opts.zoom || 1;
             const taperLen = opts.taper ? size * 1.2 : 0;
             const pts = [];            // filtered input points {x,y,pressure}
-            const sm = [];             // delay-smoothed points (1,2,1)/4, frozen once computed
+            const sm = [];             // delay-smoothed points, frozen once computed
             const arc = [];            // cumulative arc length at each point
-            const left = [], right = []; // committed outline vertices [x,y]
+            const committedParts = []; // frozen quad/disc subpath strings
+            let committedStr = '';
             let committedSeg = 0;      // next segment index to commit
-            let committedArcEnd = 0;   // arc length at end of committed region
+            let lastCommittedSample = null;
+            const f2 = n => Math.round(n * 10) / 10;
             function radiusAt(pressure, distFromStart, distFromEnd) {
                 let r = (size / 2) * (1 - thinning * (1 - Math.max(0, Math.min(1, pressure))));
                 if (taperLen > 0) {
@@ -2253,12 +2262,38 @@
                 if (allPts === pts && allPts[j + 2]) sm[j] = r;
                 return r;
             }
-            function sampleSegment(i, allPts, allArc, totalArc, outL, outR, isFinalTail) {
+            function discData(s) {
+                const r = f2(s.r);
+                return `M ${f2(s.x - s.r)} ${f2(s.y)} a ${r} ${r} 0 1 0 ${f2(2 * s.r)} 0 a ${r} ${r} 0 1 0 ${f2(-2 * s.r)} 0 Z`;
+            }
+            function quadData(a, b) {
+                return `M ${f2(a.x + a.nx * a.r)} ${f2(a.y + a.ny * a.r)} L ${f2(b.x + b.nx * b.r)} ${f2(b.y + b.ny * b.r)} L ${f2(b.x - b.nx * b.r)} ${f2(b.y - b.ny * b.r)} L ${f2(a.x - a.nx * a.r)} ${f2(a.y - a.ny * a.r)} Z`;
+            }
+            // collector turns centerline samples into union subpaths
+            function makeCollector(parts, prev) {
+                return {
+                    prev,
+                    push(s) {
+                        if (!this.prev) { parts.push(discData(s)); }
+                        else {
+                            parts.push(quadData(this.prev, s));
+                            // round the joint when direction changes sharply
+                            const dot = this.prev.dx * s.dx + this.prev.dy * s.dy;
+                            if (dot < 0.82) parts.push(discData(s));
+                        }
+                        this.prev = s;
+                    }
+                };
+            }
+            const committedCollector = makeCollector(committedParts, null);
+            function sampleSegment(i, allPts, allArc, totalArc, collector, isFinalTail) {
                 const p1 = smoothPt(i, allPts), p2 = smoothPt(i + 1, allPts);
                 const p0 = i > 0 ? smoothPt(i - 1, allPts) : p1, p3 = allPts[i + 2] ? smoothPt(i + 2, allPts) : p2;
                 const segLen = Math.hypot(p2.x - p1.x, p2.y - p1.y);
-                // sample density by screen distance: ~every 3 screen px, clamp 2..32
-                const steps = Math.max(2, Math.min(32, Math.ceil(segLen * zoom / 3)));
+                // spacing: ~3 screen px, but never finer than a fraction of the
+                // pen size (giant zoomed pen does not need dense samples)
+                const spacing = Math.max(3 / zoom, size * 0.35);
+                const steps = Math.max(1, Math.min(32, Math.ceil(segLen / spacing)));
                 for (let s = (i === 0 ? 0 : 1); s <= steps; s++) {
                     const t = s / steps, t2 = t * t, t3 = t2 * t;
                     const x = 0.5 * ((2 * p1.x) + (-p0.x + p2.x) * t + (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * t2 + (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * t3);
@@ -2270,31 +2305,17 @@
                     const distStart = allArc[i] + segLen * t;
                     const distEnd = isFinalTail ? Math.max(0, totalArc - distStart) : null;
                     const r = radiusAt(pr, distStart, distEnd);
-                    outL.push([x - dy * r, y + dx * r]);
-                    outR.push([x + dy * r, y - dx * r]);
+                    collector.push({ x, y, r, dx, dy, nx: -dy, ny: dx });
                 }
             }
             function commitReady() {
-                // segment i commits once point i+3 exists (tangent + smoothing kernel); then frozen
                 let changed = false;
                 while (committedSeg + 3 < pts.length) {
-                    sampleSegment(committedSeg, pts, arc, null, left, right, false);
+                    sampleSegment(committedSeg, pts, arc, null, committedCollector, false);
                     committedSeg++; changed = true;
                 }
-                if (changed) committedArcEnd = arc[committedSeg] || 0;
+                if (changed) { committedStr = committedParts.join(' '); lastCommittedSample = committedCollector.prev; }
                 return changed;
-            }
-            function outlineData(L, R, capStart, capEnd) {
-                if (!L.length) return '';
-                if (L.length === 1) { // dot
-                    const cx = (L[0][0] + R[0][0]) / 2, cy = (L[0][1] + R[0][1]) / 2;
-                    const r = Math.hypot(L[0][0] - cx, L[0][1] - cy) || size / 2;
-                    return `M ${cx - r} ${cy} a ${r} ${r} 0 1 0 ${2 * r} 0 a ${r} ${r} 0 1 0 ${-2 * r} 0 Z`;
-                }
-                let d = `M ${L[0][0].toFixed(2)} ${L[0][1].toFixed(2)}`;
-                for (let i = 1; i < L.length; i++) d += ` L ${L[i][0].toFixed(2)} ${L[i][1].toFixed(2)}`;
-                for (let i = R.length - 1; i >= 0; i--) d += ` L ${R[i][0].toFixed(2)} ${R[i][1].toFixed(2)}`;
-                return d + ' Z';
             }
             return {
                 addPoint(p) {
@@ -2303,38 +2324,34 @@
                     pts.push(p);
                     return commitReady();
                 },
-                // provisional tail outline (last uncommitted segments + optional predicted point)
                 tailData(predicted) {
                     const allPts = predicted ? [...pts, predicted] : pts;
                     if (allPts.length < 2) {
                         if (!allPts.length) return '';
-                        const r = radiusAt(allPts[0].pressure, taperLen, null);
-                        return outlineData([[allPts[0].x - r, allPts[0].y]], [[allPts[0].x + r, allPts[0].y]]);
+                        return discData({ x: allPts[0].x, y: allPts[0].y, r: radiusAt(allPts[0].pressure, taperLen, null) });
                     }
                     const allArc = arc.slice();
                     if (predicted) allArc.push(arc[arc.length - 1] + Math.hypot(predicted.x - pts[pts.length - 1].x, predicted.y - pts[pts.length - 1].y));
-                    const L = [], R = [];
-                    if (left.length) { L.push(left[left.length - 1]); R.push(right[right.length - 1]); }
-                    // overlap one committed segment start point for a seamless joint
-                    const startSeg = Math.max(0, committedSeg);
-                    for (let i = startSeg; i < allPts.length - 1; i++) sampleSegment(i, allPts, allArc, null, L, R, false);
-                    return outlineData(L, R);
+                    const parts = [];
+                    const collector = makeCollector(parts, lastCommittedSample);
+                    for (let i = committedSeg; i < allPts.length - 1; i++) sampleSegment(i, allPts, allArc, null, collector, false);
+                    if (collector.prev) parts.push(discData(collector.prev)); // round provisional tip
+                    return parts.join(' ');
                 },
-                committedData() { return outlineData(left, right); },
-                // finalize: commit remaining segments with end taper, return full outline
+                committedData() { return committedStr; },
                 finalizeData() {
-                    if (pts.length === 1) {
-                        const r = radiusAt(pts[0].pressure, taperLen, taperLen);
-                        return outlineData([[pts[0].x - r, pts[0].y]], [[pts[0].x + r, pts[0].y]]);
-                    }
+                    if (pts.length === 1) return discData({ x: pts[0].x, y: pts[0].y, r: radiusAt(pts[0].pressure, taperLen, taperLen) });
                     const total = arc[arc.length - 1];
                     while (committedSeg < pts.length - 1) {
-                        sampleSegment(committedSeg, pts, arc, total, left, right, true);
+                        sampleSegment(committedSeg, pts, arc, total, committedCollector, true);
                         committedSeg++;
                     }
-                    return outlineData(left, right);
+                    if (committedCollector.prev) committedParts.push(discData(committedCollector.prev)); // end cap
+                    committedStr = committedParts.join(' ');
+                    lastCommittedSample = committedCollector.prev;
+                    return committedStr;
                 },
-                _debug: () => ({ pts, left, right, committedSeg })
+                _debug: () => ({ pts, committedParts, committedSeg })
             };
         }
         // === StrokeEngine end ===
@@ -2350,7 +2367,7 @@
             App.filtX = makeOneEuro(mc, 0.6 / view.zoom); App.filtY = makeOneEuro(mc, 0.6 / view.zoom); App.filtP = makeOneEuro(1.5, 0.5);
             App.filtX(point.x, performance.now()); App.filtY(point.y, performance.now()); App.filtP(p, performance.now());
             const style = { fillColor: App.strokeColor, opacity: App.strokeOpacity, blendMode: App.penType === 'highlighter' ? 'multiply' : 'normal', insert: true };
-            App.committedPath = new Path(style); App.committedPath.fillRule = 'nonzero';
+            App.committedPath = null;
             App.currentPath = new Path(style); App.currentPath.fillRule = 'nonzero';
         }
         function scheduleRenderStroke() {
@@ -2371,8 +2388,7 @@
             const fed = App.strokeEngine._debug().pts.length;
             let committedChanged = false;
             for (let i = fed; i < App.currentPoints.length; i++) committedChanged = App.strokeEngine.addPoint(App.currentPoints[i]) || committedChanged;
-            if (committedChanged && App.committedPath) App.committedPath.pathData = App.strokeEngine.committedData();
-            App.currentPath.pathData = App.strokeEngine.tailData(isFinal ? null : App.predictedPoint);
+            App.currentPath.pathData = App.strokeEngine.committedData() + ' ' + App.strokeEngine.tailData(isFinal ? null : App.predictedPoint);
         }
         
         // Robust stroke finalized - direct cloning bypassing buggy boolean operations
