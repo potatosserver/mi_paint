@@ -2110,7 +2110,7 @@
                 if (sub.classList.contains('visible')) { sub.classList.remove('visible'); } else { updateSubToolbar(); sub.classList.add('visible'); }
             } else {
                 if (App.mode === 'lasso' && m !== 'lasso') clearLasso();
-                if (App.currentPath) { App.currentPath.remove(); App.currentPath = null; App.currentPoints = []; (App.frozenSegPaths||[]).forEach(p=>p.remove()); App.frozenSegPaths = []; } if (App.shapePath) { App.shapePath.remove(); App.shapePath = null; } hideTextEditor();
+                if (App.currentPath) { App.currentPath.remove(); App.currentPath = null; App.currentPoints = []; if (App.committedPath) { App.committedPath.remove(); App.committedPath = null; } App.strokeEngine = null; } if (App.shapePath) { App.shapePath.remove(); App.shapePath = null; } hideTextEditor();
                 App.mode = m;
                 document.querySelectorAll('.main-tools .btn').forEach(b => b.classList.remove('active'));
                 const map = {hand:'tool-hand', pen:'tool-pen', eraser:'tool-eraser', 'eraser-rect':'tool-eraser-rect', lasso:'tool-lasso', laser:'tool-laser', shape:'tool-shape', text:'tool-text'};
@@ -2223,46 +2223,156 @@
                 return xPrev;
             };
         }
+        // === StrokeEngine start ===
+        // Append-only incremental stroke engine.
+        // A Catmull-Rom segment is committed (its outline vertices frozen forever)
+        // as soon as the following point arrives; only the last 1-2 segments are
+        // provisional. Earlier shape therefore cannot change by construction.
+        function createStrokeEngine(opts) {
+            const size = opts.size, thinning = opts.thinning || 0, zoom = opts.zoom || 1;
+            const taperLen = opts.taper ? size * 1.2 : 0;
+            const pts = [];            // filtered input points {x,y,pressure}
+            const sm = [];             // delay-smoothed points (1,2,1)/4, frozen once computed
+            const arc = [];            // cumulative arc length at each point
+            const left = [], right = []; // committed outline vertices [x,y]
+            let committedSeg = 0;      // next segment index to commit
+            let committedArcEnd = 0;   // arc length at end of committed region
+            function radiusAt(pressure, distFromStart, distFromEnd) {
+                let r = (size / 2) * (1 - thinning * (1 - Math.max(0, Math.min(1, pressure))));
+                if (taperLen > 0) {
+                    if (distFromStart < taperLen) r *= Math.max(0.08, distFromStart / taperLen);
+                    if (distFromEnd !== null && distFromEnd < taperLen) r *= Math.max(0.08, distFromEnd / taperLen);
+                }
+                return Math.max(0.05, r);
+            }
+            function smoothPt(j, allPts) {
+                if (allPts === pts && sm[j]) return sm[j];
+                const g = k => allPts[Math.max(0, Math.min(allPts.length - 1, k))];
+                const a = g(j - 2), b = g(j - 1), c = g(j), d2 = g(j + 1), e = g(j + 2);
+                const r = { x: (a.x + 4 * b.x + 6 * c.x + 4 * d2.x + e.x) / 16, y: (a.y + 4 * b.y + 6 * c.y + 4 * d2.y + e.y) / 16, pressure: (a.pressure + 4 * b.pressure + 6 * c.pressure + 4 * d2.pressure + e.pressure) / 16 };
+                if (allPts === pts && allPts[j + 2]) sm[j] = r;
+                return r;
+            }
+            function sampleSegment(i, allPts, allArc, totalArc, outL, outR, isFinalTail) {
+                const p1 = smoothPt(i, allPts), p2 = smoothPt(i + 1, allPts);
+                const p0 = i > 0 ? smoothPt(i - 1, allPts) : p1, p3 = allPts[i + 2] ? smoothPt(i + 2, allPts) : p2;
+                const segLen = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+                // sample density by screen distance: ~every 3 screen px, clamp 2..32
+                const steps = Math.max(2, Math.min(32, Math.ceil(segLen * zoom / 3)));
+                for (let s = (i === 0 ? 0 : 1); s <= steps; s++) {
+                    const t = s / steps, t2 = t * t, t3 = t2 * t;
+                    const x = 0.5 * ((2 * p1.x) + (-p0.x + p2.x) * t + (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * t2 + (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * t3);
+                    const y = 0.5 * ((2 * p1.y) + (-p0.y + p2.y) * t + (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * t2 + (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * t3);
+                    let dx = 0.5 * ((-p0.x + p2.x) + 2 * (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * t + 3 * (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * t2);
+                    let dy = 0.5 * ((-p0.y + p2.y) + 2 * (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * t + 3 * (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * t2);
+                    const dl = Math.hypot(dx, dy) || 1; dx /= dl; dy /= dl;
+                    const pr = p1.pressure + (p2.pressure - p1.pressure) * (t * t * (3 - 2 * t));
+                    const distStart = allArc[i] + segLen * t;
+                    const distEnd = isFinalTail ? Math.max(0, totalArc - distStart) : null;
+                    const r = radiusAt(pr, distStart, distEnd);
+                    outL.push([x - dy * r, y + dx * r]);
+                    outR.push([x + dy * r, y - dx * r]);
+                }
+            }
+            function commitReady() {
+                // segment i commits once point i+3 exists (tangent + smoothing kernel); then frozen
+                let changed = false;
+                while (committedSeg + 3 < pts.length) {
+                    sampleSegment(committedSeg, pts, arc, null, left, right, false);
+                    committedSeg++; changed = true;
+                }
+                if (changed) committedArcEnd = arc[committedSeg] || 0;
+                return changed;
+            }
+            function outlineData(L, R, capStart, capEnd) {
+                if (!L.length) return '';
+                if (L.length === 1) { // dot
+                    const cx = (L[0][0] + R[0][0]) / 2, cy = (L[0][1] + R[0][1]) / 2;
+                    const r = Math.hypot(L[0][0] - cx, L[0][1] - cy) || size / 2;
+                    return `M ${cx - r} ${cy} a ${r} ${r} 0 1 0 ${2 * r} 0 a ${r} ${r} 0 1 0 ${-2 * r} 0 Z`;
+                }
+                let d = `M ${L[0][0].toFixed(2)} ${L[0][1].toFixed(2)}`;
+                for (let i = 1; i < L.length; i++) d += ` L ${L[i][0].toFixed(2)} ${L[i][1].toFixed(2)}`;
+                for (let i = R.length - 1; i >= 0; i--) d += ` L ${R[i][0].toFixed(2)} ${R[i][1].toFixed(2)}`;
+                return d + ' Z';
+            }
+            return {
+                addPoint(p) {
+                    const last = pts[pts.length - 1];
+                    arc.push(last ? arc[arc.length - 1] + Math.hypot(p.x - last.x, p.y - last.y) : 0);
+                    pts.push(p);
+                    return commitReady();
+                },
+                // provisional tail outline (last uncommitted segments + optional predicted point)
+                tailData(predicted) {
+                    const allPts = predicted ? [...pts, predicted] : pts;
+                    if (allPts.length < 2) {
+                        if (!allPts.length) return '';
+                        const r = radiusAt(allPts[0].pressure, taperLen, null);
+                        return outlineData([[allPts[0].x - r, allPts[0].y]], [[allPts[0].x + r, allPts[0].y]]);
+                    }
+                    const allArc = arc.slice();
+                    if (predicted) allArc.push(arc[arc.length - 1] + Math.hypot(predicted.x - pts[pts.length - 1].x, predicted.y - pts[pts.length - 1].y));
+                    const L = [], R = [];
+                    if (left.length) { L.push(left[left.length - 1]); R.push(right[right.length - 1]); }
+                    // overlap one committed segment start point for a seamless joint
+                    const startSeg = Math.max(0, committedSeg);
+                    for (let i = startSeg; i < allPts.length - 1; i++) sampleSegment(i, allPts, allArc, null, L, R, false);
+                    return outlineData(L, R);
+                },
+                committedData() { return outlineData(left, right); },
+                // finalize: commit remaining segments with end taper, return full outline
+                finalizeData() {
+                    if (pts.length === 1) {
+                        const r = radiusAt(pts[0].pressure, taperLen, taperLen);
+                        return outlineData([[pts[0].x - r, pts[0].y]], [[pts[0].x + r, pts[0].y]]);
+                    }
+                    const total = arc[arc.length - 1];
+                    while (committedSeg < pts.length - 1) {
+                        sampleSegment(committedSeg, pts, arc, total, left, right, true);
+                        committedSeg++;
+                    }
+                    return outlineData(left, right);
+                },
+                _debug: () => ({ pts, left, right, committedSeg })
+            };
+        }
+        // === StrokeEngine end ===
         function startPenStroke(point, pressure) { 
             ensurePaintLayer(); clearLasso(); let p = pressure; if (App.penDrawMode === 'line') p = 0.5;
-            App.currentPoints = [{ x: point.x, y: point.y, pressure: p }]; App.lastPressure = p; App.lastRawPoint = null; App.strokeSegStart = 0; App.frozenSegPaths = []; App.lastSmoothPoint = { x: point.x, y: point.y }; App.filtX = makeOneEuro(1.2, 0.6 / view.zoom); App.filtY = makeOneEuro(1.2, 0.6 / view.zoom); App.filtP = makeOneEuro(1.5, 0.5); App.filtX(point.x, performance.now()); App.filtY(point.y, performance.now()); App.filtP(p, performance.now()); 
-            App.currentPath = new Path({ fillColor: App.strokeColor, opacity: App.strokeOpacity, blendMode: App.penType === 'highlighter' ? 'multiply' : 'normal', insert: true }); 
-            App.currentPath.fillRule = 'nonzero';
+            App.currentPoints = [{ x: point.x, y: point.y, pressure: p }]; App.lastPressure = p; App.lastRawPoint = null;
+            const size = Settings.fixedScreenWidth ? App.strokeWidth / view.zoom : App.strokeWidth;
+            App.strokeEngine = createStrokeEngine({ size, thinning: App.penType === 'fountain' ? 0.8 : 0, taper: App.penType === 'fountain', zoom: view.zoom });
+            App.strokeEngine.addPoint(App.currentPoints[0]);
+            App.lastSmoothPoint = { x: point.x, y: point.y };
+            // One Euro params scale with zoom: zoomed-in slow writing gets stronger smoothing
+            const mc = Math.max(0.6, 1.2 / Math.sqrt(view.zoom));
+            App.filtX = makeOneEuro(mc, 0.6 / view.zoom); App.filtY = makeOneEuro(mc, 0.6 / view.zoom); App.filtP = makeOneEuro(1.5, 0.5);
+            App.filtX(point.x, performance.now()); App.filtY(point.y, performance.now()); App.filtP(p, performance.now());
+            const style = { fillColor: App.strokeColor, opacity: App.strokeOpacity, blendMode: App.penType === 'highlighter' ? 'multiply' : 'normal', insert: true };
+            App.committedPath = new Path(style); App.committedPath.fillRule = 'nonzero';
+            App.currentPath = new Path(style); App.currentPath.fillRule = 'nonzero';
         }
         function scheduleRenderStroke() {
             if (App.renderQueued) return; App.renderQueued = true;
             requestAnimationFrame(() => { App.renderQueued = false; renderCurrentStroke(); });
         }
-        function strokeOptions(isFirst, isFinal) {
-            const size = Settings.fixedScreenWidth ? App.strokeWidth / view.zoom : App.strokeWidth;
-            let options = { size, start: { taper: 0, cap: true }, end: { taper: 0, cap: true }, simulatePressure: false, streamline: 0.5 };
-            if (App.penDrawMode === 'line') { options.thinning = 0; options.smoothing = 0; options.streamline = 0; options.easing = (t) => t; }
-            else if (App.penType === 'fountain') { options.thinning = 0.8; options.smoothing = 0.6; if (isFirst) options.start = { taper: size * 1.2, cap: true }; if (isFinal) options.end = { taper: size * 1.2, cap: true }; }
-            else options.thinning = 0;
-            return options;
-        }
-        // Freeze earlier segments so later movement never reshapes them:
-        // only the active tail segment is recomputed; frozen segment outlines are fixed.
-        function freezeSegmentsIfNeeded() {
-            if (App.penDrawMode === 'line') return;
-            const FREEZE = 10, OVERLAP = 3;
-            while (App.currentPoints.length - App.strokeSegStart > FREEZE + OVERLAP) {
-                const segPts = App.currentPoints.slice(App.strokeSegStart, App.strokeSegStart + FREEZE);
-                const outline = getStroke(segPts, strokeOptions(App.strokeSegStart === 0, false));
-                App.currentPath.pathData = window.getSvgPathFromStroke(outline);
-                App.frozenSegPaths.push(App.currentPath);
-                App.strokeSegStart += FREEZE - OVERLAP;
-                App.currentPath = new Path({ fillColor: App.strokeColor, opacity: App.strokeOpacity, blendMode: App.penType === 'highlighter' ? 'multiply' : 'normal', insert: true });
-                App.currentPath.fillRule = 'nonzero';
-            }
-        }
         function renderCurrentStroke(isFinal = false) {
-            if (!App.currentPath || App.currentPoints.length < 1) return;
-            if (!isFinal) freezeSegmentsIfNeeded();
-            const tail = App.currentPoints.slice(App.strokeSegStart);
-            const pts = (App.predictedPoint && !isFinal) ? [...tail, App.predictedPoint] : tail;
-            const outline = getStroke(pts, strokeOptions(App.strokeSegStart === 0, isFinal));
-            App.currentPath.pathData = window.getSvgPathFromStroke(outline);
+            if (!App.currentPath || !App.strokeEngine) return;
+            if (App.penDrawMode === 'line') {
+                // straight line: rebuild provisional 2-point engine each render
+                const size = Settings.fixedScreenWidth ? App.strokeWidth / view.zoom : App.strokeWidth;
+                const eng = createStrokeEngine({ size, thinning: 0, taper: false, zoom: view.zoom });
+                App.currentPoints.forEach(p => eng.addPoint(p));
+                App.currentPath.pathData = eng.finalizeData();
+                return;
+            }
+            // feed any points not yet in engine (pointermove pushes to currentPoints)
+            const fed = App.strokeEngine._debug().pts.length;
+            let committedChanged = false;
+            for (let i = fed; i < App.currentPoints.length; i++) committedChanged = App.strokeEngine.addPoint(App.currentPoints[i]) || committedChanged;
+            if (committedChanged && App.committedPath) App.committedPath.pathData = App.strokeEngine.committedData();
+            App.currentPath.pathData = App.strokeEngine.tailData(isFinal ? null : App.predictedPoint);
         }
         
         // Robust stroke finalized - direct cloning bypassing buggy boolean operations
@@ -2273,9 +2383,9 @@
                 const p = App.currentPoints[0]; 
                 App.currentPoints.push({ x: p.x, y: p.y, pressure: 0.5 }); 
             }
-            renderCurrentStroke(true); 
-            const mergedData = [...(App.frozenSegPaths||[]).map(p => p.pathData), App.currentPath.pathData].filter(Boolean).join(' ');
-            (App.frozenSegPaths||[]).forEach(p => p.remove()); App.frozenSegPaths = [];
+            renderCurrentStroke(true);
+            const mergedData = App.penDrawMode === 'line' ? App.currentPath.pathData : App.strokeEngine.finalizeData();
+            if (App.committedPath) { App.committedPath.remove(); App.committedPath = null; }
             const normalized = new Path({ pathData: mergedData, insert: false });
             
             if (App.currentPath) {
@@ -2293,7 +2403,7 @@
                 }
             }
             
-            App.currentPath = null; 
+            App.currentPath = null; App.strokeEngine = null;
             App.currentPoints = []; 
             History.saveState(); 
         }
