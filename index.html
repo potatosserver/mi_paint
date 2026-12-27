@@ -1156,16 +1156,56 @@
         };
 
         const DB = {
-            name: 'MiWhiteboardDB', version: 1, storeName: 'canvases', db: null,
-            async init() {
-                return new Promise((resolve, reject) => {
+            name: 'MiWhiteboardDB', version: 1, storeName: 'canvases', db: null, _opening: null, _lastToastAt: 0,
+            // Single-flight connection management. The browser may close the
+            // connection at any time (tab discard, versionchange from another
+            // tab, storage pressure); a stale handle then throws
+            // InvalidStateError on every transaction. onclose/onversionchange
+            // drop the handle so the next operation reopens transparently.
+            init() {
+                if (this.db) return Promise.resolve();
+                if (this._opening) return this._opening;
+                this._opening = new Promise((resolve, reject) => {
                     const req = indexedDB.open(this.name, this.version);
                     req.onupgradeneeded = (e) => { const db = e.target.result; if (!db.objectStoreNames.contains(this.storeName)) db.createObjectStore(this.storeName, { keyPath: 'id' }); };
-                    req.onsuccess = (e) => { this.db = e.target.result; resolve(); };
-                    req.onerror = (e) => reject(e);
+                    req.onsuccess = (e) => {
+                        const db = e.target.result;
+                        db.onclose = () => { if (this.db === db) this.db = null; };
+                        db.onversionchange = () => { try { db.close(); } catch (_) {} if (this.db === db) this.db = null; };
+                        this.db = db; this._opening = null; resolve();
+                    };
+                    req.onerror = () => { this._opening = null; reject(req.error); };
+                    req.onblocked = () => { this._opening = null; reject(new Error('資料庫被其他分頁占用')); };
+                });
+                return this._opening;
+            },
+            _toastOnce(msg) {
+                const now = Date.now();
+                if (now - this._lastToastAt > 10000) { this._lastToastAt = now; Toast.show(msg); }
+            },
+            async _txOnce(mode, fn) {
+                await this.init();
+                return new Promise((resolve, reject) => {
+                    let req;
+                    try {
+                        const tx = this.db.transaction(this.storeName, mode);
+                        req = fn(tx.objectStore(this.storeName));
+                        tx.oncomplete = () => resolve(req ? req.result : undefined);
+                        tx.onerror = () => reject(tx.error);
+                        tx.onabort = () => reject(tx.error || new Error('transaction aborted'));
+                    } catch (e) { reject(e); }
                 });
             },
-            _tx(mode, fn) { return new Promise((resolve, reject) => { let req; try { const tx = this.db.transaction(this.storeName, mode); req = fn(tx.objectStore(this.storeName)); tx.oncomplete = () => resolve(req ? req.result : undefined); tx.onerror = () => { Toast.show('資料儲存失敗，請匯出備份'); reject(tx.error); }; tx.onabort = () => { Toast.show('資料儲存被中斷，請匯出備份'); reject(tx.error); }; } catch (e) { Toast.show('資料庫錯誤：' + e.message); reject(e); } }); },
+            async _tx(mode, fn) {
+                try { return await this._txOnce(mode, fn); }
+                catch (e) {
+                    // Connection closed under us: drop handle, reopen, retry once.
+                    // Only a second failure reaches the user, throttled.
+                    this.db = null;
+                    try { return await this._txOnce(mode, fn); }
+                    catch (e2) { console.error('DB operation failed', e2); this._toastOnce('資料儲存失敗，請匯出備份'); throw e2; }
+                }
+            },
             async getAll() { return (await this._tx('readonly', st => st.getAll())) || []; },
             async get(id) { return this._tx('readonly', st => st.get(id)); },
             async save(data) { return this._tx('readwrite', st => st.put(data)); },
@@ -2058,7 +2098,21 @@
             let mode = isStylus ? Settings.stylusMode : Settings.fingerMode;
             if (App.mode === 'pen' && (App.penType === 'ballpoint' || App.penType === 'highlighter')) return 0.5;
             if (mode === 'pressure') return (e.pressure !== undefined && e.pressure !== 0) ? curvePressure(e.pressure) : 0.5;
-            else if (mode === 'speed') { if (!prevPoint) return 0.5; const dist = point.getDistance(prevPoint); const velocity = (Date.now() - lastTime) > 0 ? dist / (Date.now() - lastTime) : 0; return Math.max(0.1, Math.min(1, 1 - (velocity / 3))); } else return 0.5;
+            else if (mode === 'speed') {
+                // Screen-space speed from event timestamps (project-space distance
+                // collapses at high zoom, and Date.now() deltas of 0-1ms made the
+                // old formula alternate between pressure 1 and 0.1 -> arrow/blob
+                // strokes). EMA-smoothed, compressed range: slow 0.78, fast 0.35.
+                const t = e.timeStamp || performance.now();
+                const last = App._speedSample;
+                if (!last || t - last.t > 250) { App._speedSample = { x: e.clientX, y: e.clientY, t, v: 0 }; return 0.62; }
+                const dt = Math.max(1, t - last.t) / 1000;
+                const vInst = Math.hypot(e.clientX - last.x, e.clientY - last.y) / dt; // screen px/s
+                const v = last.v + (vInst - last.v) * (1 - Math.exp(-dt / 0.06));
+                App._speedSample = { x: e.clientX, y: e.clientY, t, v };
+                const u = Math.min(1, Math.log1p(v / 120) / Math.log1p(1800 / 120));
+                return 0.78 - 0.43 * u;
+            } else return 0.5;
         }
 
         function initEvents() {
@@ -2170,7 +2224,7 @@
                 if (App.mode !== 'laser' && !isPointAllowed(currentP)) { if (App.mode === 'pen' && App.currentPath) finalizeStroke(); return; }
                 if (App.mode === 'pen' && App.currentPath) { 
                     if (App.penDrawMode === 'line') { const pt = view.viewToProject(new Point(e.clientX, e.clientY)); const start = App.currentPoints[0]; App.currentPoints = [start, { x: pt.x, y: pt.y, pressure: 0.5 }]; } 
-                    else { const minDist = 3.5 / view.zoom; rawEvents.forEach(evt => { const rawPt = view.viewToProject(new Point(evt.clientX, evt.clientY)); const pressure = getInputPressure(evt, rawPt, App.prevRawPoint ? new Point(App.prevRawPoint) : lastP, App.lastPointTime); App.prevRawPoint = { x: rawPt.x, y: rawPt.y }; App.lastRawPoint = { x: rawPt.x, y: rawPt.y, pressure: pressure }; const pt = App.modeler ? App.modeler.update(rawPt, pressure, evt.timeStamp || performance.now()) : { x: rawPt.x, y: rawPt.y, pressure: pressure }; const last = App.currentPoints[App.currentPoints.length - 1]; if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= minDist) { App.currentPoints.push(pt); App.lastPressure = pt.pressure; } App.lastPointTime = Date.now(); }); }
+                    else { const minDist = 3.5 / view.zoom; rawEvents.forEach(evt => { const rawPt = view.viewToProject(new Point(evt.clientX, evt.clientY)); const pressure = getInputPressure(evt, rawPt, App.prevRawPoint ? new Point(App.prevRawPoint) : lastP, App.lastPointTime); App.prevRawPoint = { x: rawPt.x, y: rawPt.y }; App.lastRawPoint = { x: rawPt.x, y: rawPt.y, pressure: pressure }; const pt = App.modeler ? App.modeler.update(rawPt, pressure, evt.timeStamp || performance.now()) : { x: rawPt.x, y: rawPt.y, pressure: pressure }; const last = App.currentPoints[App.currentPoints.length - 1]; if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= minDist) { App.currentPoints.push(limitPointPressure(pt)); App.lastPressure = pt.pressure; } App.lastPointTime = Date.now(); }); }
                     App.predictedPoint = null;
                     if (App.penDrawMode !== 'line' && App.modeler) {
                         const pp = App.modeler.predicted(28);
@@ -2298,9 +2352,20 @@
             }
             return { reset, update, finish, predicted };
         }
+        // Global pressure slope limit at point-append time (segment-local limiting
+        // restarted at every frozen segment and pinched the junctions).
+        function limitPointPressure(pt) {
+            const last = App.currentPoints[App.currentPoints.length - 1];
+            if (!last) return pt;
+            const size = Settings.fixedScreenWidth ? App.strokeWidth / view.zoom : App.strokeWidth;
+            const d = Math.hypot(pt.x - last.x, pt.y - last.y);
+            const maxDp = 0.01 + 0.18 * d / Math.max(1, size);
+            pt.pressure = Math.max(last.pressure - maxDp, Math.min(last.pressure + maxDp, pt.pressure));
+            return pt;
+        }
         function startPenStroke(point, pressure) { 
             ensurePaintLayer(); clearLasso(); let p = pressure; if (App.penDrawMode === 'line') p = 0.5;
-            App.currentPoints = [{ x: point.x, y: point.y, pressure: p }]; App.lastPressure = p; App.lastRawPoint = null; App.strokeSegStart = 0; App.frozenSegPaths = []; App.modeler = (App.penDrawMode === 'line') ? null : makeSpringModeler(view.zoom); if (App.modeler) App.modeler.reset(point, p, performance.now()); App.prevRawPoint = { x: point.x, y: point.y }; 
+            App.currentPoints = [{ x: point.x, y: point.y, pressure: p }]; App.lastPressure = p; App.lastRawPoint = null; App.strokeSegStart = 0; App.frozenSegPaths = []; App.modeler = (App.penDrawMode === 'line') ? null : makeSpringModeler(view.zoom); if (App.modeler) App.modeler.reset(point, p, performance.now()); App.prevRawPoint = { x: point.x, y: point.y }; App._speedSample = null; 
             App.currentPath = new CompoundPath({ fillColor: App.strokeColor, opacity: App.strokeOpacity, blendMode: App.penType === 'highlighter' ? 'multiply' : 'normal', insert: true }); 
             App.currentPath.fillRule = 'nonzero';
         }
@@ -2312,7 +2377,7 @@
             const size = Settings.fixedScreenWidth ? App.strokeWidth / view.zoom : App.strokeWidth;
             let options = { size, start: { taper: 0, cap: true }, end: { taper: 0, cap: true }, simulatePressure: false, streamline: 0.5 };
             if (App.penDrawMode === 'line') { options.thinning = 0; options.smoothing = 0; options.streamline = 0; options.easing = (t) => t; }
-            else if (App.penType === 'fountain') { options.thinning = 0.8; options.smoothing = 0.6; if (isFirst) options.start = { taper: size * 1.2, cap: true }; if (isFinal) options.end = { taper: size * 1.2, cap: true }; }
+            else if (App.penType === 'fountain') { options.thinning = 0.8; options.smoothing = 0.6; if (isFirst) options.start = { taper: size * 0.55, cap: true }; if (isFinal) options.end = { taper: size * 0.55, cap: true }; }
             else options.thinning = 0;
             return options;
         }
@@ -2327,6 +2392,16 @@
         function segmentPathData(pts, isFirst, isFinal) {
             const size = Settings.fixedScreenWidth ? App.strokeWidth / view.zoom : App.strokeWidth;
             const maxStep = Math.max(1.5, size * 0.6);
+            // Pressure slope limit: radius may only change gradually along arc
+            // length, so no input noise can make arrowheads or bulges.
+            { const limited = [pts[0]];
+              for (let i = 1; i < pts.length; i++) {
+                const d = Math.hypot(pts[i].x - pts[i-1].x, pts[i].y - pts[i-1].y);
+                const maxDp = 0.01 + 0.18 * d / Math.max(1, size);
+                const prev = limited[i-1].pressure;
+                limited.push({ ...pts[i], pressure: Math.max(prev - maxDp, Math.min(prev + maxDp, pts[i].pressure)) });
+              }
+              pts = limited; }
             const sub = [pts[0]];
             for (let i = 1; i < pts.length; i++) {
                 const a = pts[i - 1], b = pts[i], d = Math.hypot(b.x - a.x, b.y - a.y);
@@ -2375,7 +2450,7 @@
         // Robust stroke finalized - direct cloning bypassing buggy boolean operations
         function finalizeStroke() {
             App.predictedPoint = null;
-            if (App.penDrawMode !== 'line' && App.lastRawPoint) { if (App.modeler) { App.modeler.finish(App.lastRawPoint, App.lastRawPoint.pressure, performance.now(), 3.5 / view.zoom).forEach(pt => App.currentPoints.push(pt)); } else { const last = App.currentPoints[App.currentPoints.length - 1]; if (!last || Math.hypot(App.lastRawPoint.x - last.x, App.lastRawPoint.y - last.y) > 0.01) App.currentPoints.push(App.lastRawPoint); } App.lastRawPoint = null; }
+            if (App.penDrawMode !== 'line' && App.lastRawPoint) { if (App.modeler) { App.modeler.finish(App.lastRawPoint, App.lastRawPoint.pressure, performance.now(), 3.5 / view.zoom).forEach(pt => App.currentPoints.push(limitPointPressure(pt))); } else { const last = App.currentPoints[App.currentPoints.length - 1]; if (!last || Math.hypot(App.lastRawPoint.x - last.x, App.lastRawPoint.y - last.y) > 0.01) App.currentPoints.push(App.lastRawPoint); } App.lastRawPoint = null; }
             App.modeler = null;
             if (App.penDrawMode === 'line' && App.currentPoints.length === 1) { 
                 const p = App.currentPoints[0]; 
