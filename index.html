@@ -1597,7 +1597,7 @@
         // Added customizable Redmi stylus options and master enable switch
         const Settings = { 
             palmRejection: true,
-            fixedScreenWidth: false, 
+            fixedScreenWidth: true, settingsVersion: 2, 
             fingerMode: 'speed', 
             stylusMode: 'pressure',
             stylusShortcutsEnabled: true,
@@ -1617,6 +1617,7 @@
                     try {
                         const parsed = JSON.parse(saved);
                         Object.assign(Settings, parsed);
+                        if (!parsed.settingsVersion || parsed.settingsVersion < 2) { Settings.fixedScreenWidth = true; Settings.settingsVersion = 2; SettingsManager.save(); }
                     } catch (e) {
                         console.error("Failed to parse settings", e);
                     }
