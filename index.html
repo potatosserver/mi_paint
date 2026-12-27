@@ -2170,7 +2170,19 @@
                 if (App.mode !== 'laser' && !isPointAllowed(currentP)) { if (App.mode === 'pen' && App.currentPath) finalizeStroke(); return; }
                 if (App.mode === 'pen' && App.currentPath) { 
                     if (App.penDrawMode === 'line') { const pt = view.viewToProject(new Point(e.clientX, e.clientY)); const start = App.currentPoints[0]; App.currentPoints = [start, { x: pt.x, y: pt.y, pressure: 0.5 }]; } 
-                    else { const minDist = 3.5 / view.zoom; rawEvents.forEach(evt => { let pt = view.viewToProject(new Point(evt.clientX, evt.clientY)); const nowT = performance.now(); if (App.filtX) pt = new Point(App.filtX(pt.x, nowT), App.filtY(pt.y, nowT)); App.lastSmoothPoint = { x: pt.x, y: pt.y }; let pressure = getInputPressure(evt, pt, lastP, App.lastPointTime); if (App.filtP) pressure = Math.max(0, Math.min(1, App.filtP(pressure, nowT))); App.lastRawPoint = { x: pt.x, y: pt.y, pressure: pressure }; const last = App.currentPoints[App.currentPoints.length - 1]; if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= minDist) { App.currentPoints.push({ x: pt.x, y: pt.y, pressure: pressure }); App.lastPressure = pressure; } App.lastPointTime = Date.now(); }); }
+                    else { const minDist = 3.5 / view.zoom; rawEvents.forEach(evt => { let pt = view.viewToProject(new Point(evt.clientX, evt.clientY)); const nowT = performance.now(); if (App.filtX) pt = new Point(App.filtX(pt.x, nowT), App.filtY(pt.y, nowT)); App.lastSmoothPoint = { x: pt.x, y: pt.y }; let pressure;
+                        if (evt.pointerType === 'pen' && Settings.stylusMode === 'pressure') pressure = getInputPressure(evt, pt, null, 0);
+                        else if ((evt.pointerType === 'pen' ? Settings.stylusMode : Settings.fingerMode) === 'speed') {
+                            // velocity from consecutive raw events (screen px/ms), EMA smoothed;
+                            // never divide by ~0ms or measure from a stale point
+                            if (App.lastRawScreen && evt.timeStamp > App.lastRawStamp) {
+                                const v = Math.hypot(evt.clientX - App.lastRawScreen.x, evt.clientY - App.lastRawScreen.y) / (evt.timeStamp - App.lastRawStamp);
+                                App.smoothVel = App.smoothVel == null ? v : App.smoothVel + (v - App.smoothVel) * 0.25;
+                            }
+                            pressure = Math.max(0.15, Math.min(1, 1 - ((App.smoothVel || 0) / 2.5)));
+                        } else pressure = getInputPressure(evt, pt, null, 0);
+                        App.lastRawScreen = { x: evt.clientX, y: evt.clientY }; App.lastRawStamp = evt.timeStamp;
+                        if (App.filtP) pressure = Math.max(0, Math.min(1, App.filtP(pressure, evt.timeStamp || nowT))); App.lastRawPoint = { x: pt.x, y: pt.y, pressure: pressure }; const last = App.currentPoints[App.currentPoints.length - 1]; if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= minDist) { App.currentPoints.push({ x: pt.x, y: pt.y, pressure: pressure }); App.lastPressure = pressure; } App.lastPointTime = Date.now(); }); }
                     App.predictedPoint = null;
                     if (App.penDrawMode !== 'line' && e.getPredictedEvents) {
                         const preds = e.getPredictedEvents();
@@ -2274,6 +2286,14 @@
                 return {
                     prev,
                     push(s) {
+                        // radius slew limit: radius may not change faster than
+                        // 0.3 per unit arc length, so pressure noise can never
+                        // make sawtooth edges (taper slope is ~0.42, slight lag ok)
+                        if (this.prev) {
+                            const d = Math.hypot(s.x - this.prev.x, s.y - this.prev.y);
+                            const maxDelta = 0.3 * d + 0.05;
+                            s.r = Math.max(this.prev.r - maxDelta, Math.min(this.prev.r + maxDelta, s.r));
+                        }
                         if (!this.prev) { parts.push(discData(s)); }
                         else {
                             parts.push(quadData(this.prev, s));
@@ -2292,7 +2312,7 @@
                 const segLen = Math.hypot(p2.x - p1.x, p2.y - p1.y);
                 // spacing: ~3 screen px, but never finer than a fraction of the
                 // pen size (giant zoomed pen does not need dense samples)
-                const spacing = Math.max(3 / zoom, size * 0.35);
+                const spacing = Math.max(3 / zoom, size * 0.22);
                 const steps = Math.max(1, Math.min(32, Math.ceil(segLen / spacing)));
                 for (let s = (i === 0 ? 0 : 1); s <= steps; s++) {
                     const t = s / steps, t2 = t * t, t3 = t2 * t;
@@ -2365,7 +2385,7 @@
             // One Euro params scale with zoom: zoomed-in slow writing gets stronger smoothing
             const mc = Math.max(0.6, 1.2 / Math.sqrt(view.zoom));
             App.filtX = makeOneEuro(mc, 0.6 / view.zoom); App.filtY = makeOneEuro(mc, 0.6 / view.zoom); App.filtP = makeOneEuro(1.5, 0.5);
-            App.filtX(point.x, performance.now()); App.filtY(point.y, performance.now()); App.filtP(p, performance.now());
+            App.smoothVel = null; App.lastRawScreen = null; App.lastRawStamp = 0; App.filtX(point.x, performance.now()); App.filtY(point.y, performance.now()); App.filtP(p, performance.now());
             const style = { fillColor: App.strokeColor, opacity: App.strokeOpacity, blendMode: App.penType === 'highlighter' ? 'multiply' : 'normal', insert: true };
             App.committedPath = null;
             App.currentPath = new Path(style); App.currentPath.fillRule = 'nonzero';
