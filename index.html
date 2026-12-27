@@ -1597,7 +1597,7 @@
         // Added customizable Redmi stylus options and master enable switch
         const Settings = { 
             palmRejection: true,
-            fixedScreenWidth: true, settingsVersion: 2, 
+            fixedScreenWidth: false, settingsVersion: 3, 
             fingerMode: 'speed', 
             stylusMode: 'pressure',
             stylusShortcutsEnabled: true,
@@ -1617,7 +1617,7 @@
                     try {
                         const parsed = JSON.parse(saved);
                         Object.assign(Settings, parsed);
-                        if (!parsed.settingsVersion || parsed.settingsVersion < 2) { Settings.fixedScreenWidth = true; Settings.settingsVersion = 2; SettingsManager.save(); }
+                        if (!parsed.settingsVersion || parsed.settingsVersion < 3) { Settings.fixedScreenWidth = false; Settings.settingsVersion = 3; SettingsManager.save(); }
                     } catch (e) {
                         console.error("Failed to parse settings", e);
                     }
@@ -2170,7 +2170,7 @@
                 if (App.mode !== 'laser' && !isPointAllowed(currentP)) { if (App.mode === 'pen' && App.currentPath) finalizeStroke(); return; }
                 if (App.mode === 'pen' && App.currentPath) { 
                     if (App.penDrawMode === 'line') { const pt = view.viewToProject(new Point(e.clientX, e.clientY)); const start = App.currentPoints[0]; App.currentPoints = [start, { x: pt.x, y: pt.y, pressure: 0.5 }]; } 
-                    else { const minDist = 3.5 / view.zoom; rawEvents.forEach(evt => { let pt = view.viewToProject(new Point(evt.clientX, evt.clientY)); if (App.lastSmoothPoint) { pt = new Point(App.lastSmoothPoint.x + (pt.x - App.lastSmoothPoint.x) * 0.45, App.lastSmoothPoint.y + (pt.y - App.lastSmoothPoint.y) * 0.45); } App.lastSmoothPoint = { x: pt.x, y: pt.y }; let pressure = getInputPressure(evt, pt, lastP, App.lastPointTime); if (App.lastPressure != null) pressure = App.lastPressure + (pressure - App.lastPressure) * 0.35; App.lastRawPoint = { x: pt.x, y: pt.y, pressure: pressure }; const last = App.currentPoints[App.currentPoints.length - 1]; if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= minDist) { App.currentPoints.push({ x: pt.x, y: pt.y, pressure: pressure }); App.lastPressure = pressure; } App.lastPointTime = Date.now(); }); }
+                    else { const minDist = 3.5 / view.zoom; rawEvents.forEach(evt => { let pt = view.viewToProject(new Point(evt.clientX, evt.clientY)); const nowT = performance.now(); if (App.filtX) pt = new Point(App.filtX(pt.x, nowT), App.filtY(pt.y, nowT)); App.lastSmoothPoint = { x: pt.x, y: pt.y }; let pressure = getInputPressure(evt, pt, lastP, App.lastPointTime); if (App.filtP) pressure = Math.max(0, Math.min(1, App.filtP(pressure, nowT))); App.lastRawPoint = { x: pt.x, y: pt.y, pressure: pressure }; const last = App.currentPoints[App.currentPoints.length - 1]; if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= minDist) { App.currentPoints.push({ x: pt.x, y: pt.y, pressure: pressure }); App.lastPressure = pressure; } App.lastPointTime = Date.now(); }); }
                     App.predictedPoint = null;
                     if (App.penDrawMode !== 'line' && e.getPredictedEvents) {
                         const preds = e.getPredictedEvents();
@@ -2207,9 +2207,25 @@
             let pl = project.layers.find(l => l.name === 'paint'); if(!pl) { pl = new Layer(); pl.name = 'paint'; } pl.activate(); return pl;
         }
 
+        // One Euro filter: strong smoothing when slow (kills zoomed-in jitter), responsive when fast
+        function makeOneEuro(minCutoff, beta) {
+            let xPrev = null, dxPrev = 0, tPrev = null;
+            const alpha = (cutoff, dt) => { const tau = 1 / (2 * Math.PI * cutoff); return 1 / (1 + tau / dt); };
+            return (x, t) => {
+                if (xPrev === null) { xPrev = x; tPrev = t; return x; }
+                const dt = Math.max(1, t - tPrev) / 1000; tPrev = t;
+                const dx = (x - xPrev) / dt;
+                const aD = alpha(1.0, dt);
+                dxPrev = aD * dx + (1 - aD) * dxPrev;
+                const cutoff = minCutoff + beta * Math.abs(dxPrev);
+                const a = alpha(cutoff, dt);
+                xPrev = a * x + (1 - a) * xPrev;
+                return xPrev;
+            };
+        }
         function startPenStroke(point, pressure) { 
             ensurePaintLayer(); clearLasso(); let p = pressure; if (App.penDrawMode === 'line') p = 0.5;
-            App.currentPoints = [{ x: point.x, y: point.y, pressure: p }]; App.lastPressure = p; App.lastRawPoint = null; App.strokeSegStart = 0; App.frozenSegPaths = []; App.lastSmoothPoint = { x: point.x, y: point.y }; 
+            App.currentPoints = [{ x: point.x, y: point.y, pressure: p }]; App.lastPressure = p; App.lastRawPoint = null; App.strokeSegStart = 0; App.frozenSegPaths = []; App.lastSmoothPoint = { x: point.x, y: point.y }; App.filtX = makeOneEuro(1.2, 0.6 / view.zoom); App.filtY = makeOneEuro(1.2, 0.6 / view.zoom); App.filtP = makeOneEuro(1.5, 0.5); App.filtX(point.x, performance.now()); App.filtY(point.y, performance.now()); App.filtP(p, performance.now()); 
             App.currentPath = new Path({ fillColor: App.strokeColor, opacity: App.strokeOpacity, blendMode: App.penType === 'highlighter' ? 'multiply' : 'normal', insert: true }); 
             App.currentPath.fillRule = 'nonzero';
         }
