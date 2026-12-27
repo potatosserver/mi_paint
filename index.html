@@ -6,28 +6,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>小米白板</title>
     
-    <script src="https://unpkg.com/lucide@latest"></script>
+    <script src="https://unpkg.com/lucide@0.469.0/dist/umd/lucide.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/paper.js/0.12.17/paper-full.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/@jaames/iro@5"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@jaames/iro@5.5.2/dist/iro.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 
-    <script type="module">
-        import { getStroke } from 'https://esm.sh/perfect-freehand';
-        window.getStroke = getStroke;
-        window.getSvgPathFromStroke = (stroke) => {
-            if (!stroke.length) return "";
-            const d = stroke.reduce(
-                (acc, [x0, y0], i, arr) => {
-                    const [x1, y1] = arr[(i + 1) % arr.length];
-                    acc.push(x0, y0, (x0 + x1) / 2, (y0 + y1) / 2);
-                    return acc;
-                },
-                ["M", ...stroke[0], "Q"]
-            );
-            d.push("Z");
-            return d.join(" ");
-        }
-    </script>
 
     <style>
         /* --- Material 3 全域風格化 --- */
@@ -380,7 +363,20 @@
         @keyframes popIn { from { transform: translate(-50%, -90%) scale(0.9); opacity: 0; } to { opacity: 1; } }
         @keyframes fadeIn { from { opacity: 0; transform: translateX(-50%) translateY(10px); } to { opacity: 1; } }
         #loading { position: fixed; inset:0; background:white; z-index:9999; display:flex; justify-content:center; align-items:center; transition: opacity 0.5s; flex-direction: column; gap:12px; color:var(--m3-on-surface-variant); font-weight:500;}
-        #shortcut-toast { position: fixed; bottom: 30px; left: 50%; transform: translateX(-50%); background: rgba(28,27,31,0.9); color: white; padding: 8px 16px; border-radius: 20px; font-size: 13px; z-index: 300; pointer-events: none; opacity: 0; transition: opacity 0.3s; }
+        button:focus-visible, .opt-btn:focus-visible, input:focus-visible, select:focus-visible { outline: 3px solid var(--m3-primary); outline-offset: 2px; }
+        .icon-btn { width: 44px; height: 44px; }
+        .nav-btn { width: 44px; height: 44px; }
+        body.dark-board { --m3-surface:#16202B; --m3-surface-container:#1E2A38; --m3-surface-container-high:#2C3E52; --m3-on-surface:#E8EEF4; --m3-on-surface-variant:#B8C6D4; --m3-primary-container:#274B6B; --m3-on-primary-container:#D1E4FF; }
+        body.dark-board .panel, body.dark-board .editor-header-bar { background: rgba(30,42,56,0.92); }
+        body.dark-board .modal-select, body.dark-board .modal-input, body.dark-board .export-option, body.dark-board .bg-option, body.dark-board .m3-card, body.dark-board .page-list-item { background:#22303F; color:var(--m3-on-surface); }
+        .swatch-row { display:flex; gap:6px; align-items:center; flex-wrap:wrap; justify-content:center; margin:4px; }
+        .swatch { width:26px; height:26px; border-radius:50%; border:2px solid #fff; box-shadow:0 0 0 1px var(--m3-outline); cursor:pointer; padding:0; }
+        .swatch.selected { box-shadow:0 0 0 3px var(--m3-primary); }
+        #shortcut-toast button { margin-left:10px; background:transparent; border:none; color:#8EC5FF; font-weight:700; cursor:pointer; font-size:13px; padding:4px 2px; }
+        #text-editor { position:fixed; z-index:400; display:none; background:var(--m3-surface-container); border-radius:16px; box-shadow:0 8px 24px rgba(0,0,0,.2); padding:10px; }
+        #text-editor textarea { width:220px; min-height:56px; border:1px solid var(--m3-outline); border-radius:12px; padding:8px; font-size:16px; box-sizing:border-box; }
+        .home-actions { display:flex; gap:8px; align-items:center; }
+        #shortcut-toast { position: fixed; bottom: 30px; left: 50%; transform: translateX(-50%); background: rgba(28,27,31,0.9); color: white; padding: 8px 16px; border-radius: 20px; font-size: 13px; z-index: 300; pointer-events: auto; opacity: 0; transition: opacity 0.3s; }
     </style>
 </head>
 <body>
@@ -438,6 +434,15 @@
                 </div>
             </div>
             
+            <div class="modal-row">
+                <span class="modal-label">匯出倍率 (PNG/JPG/PDF)</span>
+                <select id="export-scale" class="modal-select">
+                    <option value="1">1x</option>
+                    <option value="2" selected>2x (預設)</option>
+                    <option value="3">3x</option>
+                    <option value="4">4x (檔案較大)</option>
+                </select>
+            </div>
             <div class="modal-row" id="export-padding-config">
                 <span class="modal-label">邊緣留白 (px)</span>
                 <input type="number" id="export-padding" class="modal-input" value="50">
@@ -504,6 +509,10 @@
                         <div class="bg-preview"></div>
                         <span>白色網格</span>
                     </div>
+                    <div class="bg-option" data-bg="blackboard">
+                        <div class="bg-preview" style="background:#1E2A38; border:1px solid #ddd;"></div>
+                        <span>黑板</span>
+                    </div>
                     <div class="bg-option" data-bg="grid-beige">
                         <div class="bg-preview"></div>
                         <span>米色網格</span>
@@ -521,6 +530,12 @@
     <div id="view-home">
         <header class="home-header">
             <div class="home-title"><i data-lucide="layout-grid"></i> 小米白板</div>
+            <div class="home-actions">
+                <button class="btn-text" id="btn-backup-export" title="匯出全部畫布 JSON 備份">備份匯出</button>
+                <button class="btn-text" id="btn-backup-import" title="匯入 JSON 備份">備份匯入</button>
+                <button class="btn-text hidden" id="btn-install-app" title="安裝到主畫面">安裝 App</button>
+                <input type="file" id="backup-file" accept="application/json,.json" class="hidden">
+            </div>
         </header>
         <div class="gallery-container" id="gallery-list"></div>
         <button class="fab-add" id="btn-create-new" title="建立新畫布"><i data-lucide="plus" size="32"></i></button>
@@ -555,6 +570,10 @@
                 <div class="divider"></div>
                 <button class="btn" id="tool-lasso" title="索套 (L)"><i data-lucide="lasso"></i></button>
                 <button class="btn" id="tool-laser" title="雷射筆 (Z)"><i data-lucide="wand-2"></i></button>
+                <button class="btn" id="tool-shape" title="形狀 (S)"><i data-lucide="shapes"></i></button>
+                <button class="btn" id="tool-text" title="文字 (T)"><i data-lucide="type"></i></button>
+                <button class="btn" id="tool-image" title="插入圖片 (I)"><i data-lucide="image-plus"></i></button>
+                <input type="file" id="image-file" accept="image/*" class="hidden">
                 <div class="divider"></div>
                 <button class="btn" id="btn-undo" title="復原 (Ctrl+Z)" disabled><i data-lucide="undo-2"></i></button>
                 <button class="btn" id="btn-redo" title="重做 (Ctrl+Y)" disabled><i data-lucide="redo-2"></i></button>
@@ -564,7 +583,7 @@
         </div>
 
         <div id="color-popover">
-            <div id="iro-picker-container"></div>
+            <div id="palette-row" class="swatch-row"></div><div style="font-size:11px;color:var(--m3-on-surface-variant)">最近使用</div><div id="recent-row" class="swatch-row"></div><div id="iro-picker-container"></div>
             <div style="font-size:12px; color:var(--m3-on-surface-variant); margin-top:8px;">點擊外部關閉</div>
         </div>
 
@@ -609,6 +628,18 @@
                         </div>
                     </div>
 
+                    <div class="m3-section-title">筆畫與顯示</div>
+                    <div class="m3-card">
+                        <div class="m3-row"><span>螢幕固定筆寬</span><label class="toggle-switch"><input type="checkbox" id="fixed-width-check" style="display:none"><div class="toggle-track"><div class="toggle-thumb"></div></div></label></div>
+                        <div style="font-size:11px; color:var(--m3-on-surface-variant); margin-top:-6px; margin-bottom:12px;">開啟後放大縮小筆寬在螢幕上保持一致。</div>
+                        <div class="m3-row"><span>黑板模式 (目前畫布)</span><label class="toggle-switch"><input type="checkbox" id="dark-board-check" style="display:none"><div class="toggle-track"><div class="toggle-thumb"></div></div></label></div>
+                        <div style="font-size:11px; color:var(--m3-on-surface-variant); margin-top:-6px;">深底淺筆，投影好用；已畫的筆畫顏色不變。</div>
+                    </div>
+                    <div class="m3-section-title">資料與安裝</div>
+                    <div class="m3-card">
+                        <div style="font-size:12px; color:var(--m3-on-surface-variant); line-height:1.6;">畫布存在瀏覽器 IndexedDB，建議定期用首頁「備份匯出」存 JSON。單檔版可加到主畫面全螢幕開啟，但沒有 service worker，<b>無法離線開啟</b>，仍需網路載入。</div>
+                        <div class="m3-row" style="margin-top:10px;"><button class="btn-text btn-primary" id="btn-install-app2">安裝 / 加到主畫面</button></div>
+                    </div>
                     <div class="m3-section-title">Redmi 靈感觸控筆自訂鍵</div>
                     <div class="m3-card">
                         <div class="m3-row">
@@ -702,14 +733,26 @@
             <button class="action-btn text-red-400" id="lasso-del" style="color:#FCA5A5"><i data-lucide="trash" size="14"></i> 刪除</button>
         </div>
 
+        <div id="text-editor"><textarea id="text-editor-input" placeholder="輸入文字"></textarea><div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px;"><button class="btn-text" id="text-editor-cancel">取消</button><button class="btn-text btn-primary" id="text-editor-ok">完成</button></div></div>
         <canvas id="canvas" resize desynchronized="true"></canvas>
     </div>
 
     <script type="module">
-        import { getStroke } from 'https://esm.sh/perfect-freehand';
+        import { getStroke } from 'https://esm.sh/perfect-freehand@1.2.2';
+        window.getStroke = getStroke;
+        window.getSvgPathFromStroke = (stroke) => { if (!stroke.length) return ""; const d = stroke.reduce((acc, [x0, y0], i, arr) => { const [x1, y1] = arr[(i + 1) % arr.length]; acc.push(x0, y0, (x0 + x1) / 2, (y0 + y1) / 2); return acc; }, ["M", ...stroke[0], "Q"]); d.push("Z"); return d.join(" "); };
         paper.install(window);
 
-        const PAGE_GAP = 50; 
+        const PAGE_GAP = 50;
+        const ZOOM_MIN = 0.01, ZOOM_MAX = 8;
+        function clampZoomFactor(current, factor) { const t = current * factor; if (t < ZOOM_MIN) return ZOOM_MIN / current; if (t > ZOOM_MAX) return ZOOM_MAX / current; return factor; }
+        function curvePressure(p) { p = Math.max(0, Math.min(1, p)); return Math.max(0.12, Math.min(1, 0.12 + 0.88 * Math.pow(p, 0.7))); }
+        function escapeHtml(str) { return String(str).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+        function uid() { return 'u' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
+        function isUIItem(i) { return i.data && (i.data.isLaser || i.data.isLassoUI || i.data.isEraserUI); }
+        function fixRasters(layer) { if (!layer) return; layer.children.forEach(i => { if (i.className === 'Raster' && i.data && i.data.src && !i.source) { i.source = i.data.src; } }); }
+        function bgFillColor(bgType) { if (bgType.includes('blackboard')) return '#1E2A38'; if (bgType.includes('beige')) return '#FFF8E1'; return '#FFFFFF'; }
+        function bgGridColor(bgType) { if (bgType.includes('blackboard')) return '#3A4F66'; if (bgType.includes('beige')) return '#d4c5a9'; return '#cbd5e1'; }
 
         // --- Dialog & Toast ---
         const Dialog = {
@@ -742,11 +785,16 @@
         const Toast = {
             el: document.getElementById('shortcut-toast'),
             timer: null,
-            show(msg) {
-                this.el.innerText = msg;
+            show(msg, actionLabel, actionFn) {
+                this.el.textContent = msg;
+                if (actionLabel && actionFn) {
+                    const b = document.createElement('button'); b.textContent = actionLabel;
+                    b.onclick = () => { clearTimeout(this.timer); this.el.style.opacity = 0; actionFn(); };
+                    this.el.appendChild(b);
+                }
                 this.el.style.opacity = 1;
                 clearTimeout(this.timer);
-                this.timer = setTimeout(() => { this.el.style.opacity = 0; }, 1500);
+                this.timer = setTimeout(() => { this.el.style.opacity = 0; }, actionLabel ? 6000 : 1500);
             }
         };
 
@@ -788,8 +836,7 @@
                 const group = new Group();
                 const config = AppManager.currentConfig;
                 
-                let fillColor = '#FFFFFF';
-                if (config.bgType.includes('beige')) fillColor = '#FFF8E1';
+                let fillColor = bgFillColor(config.bgType);
                 const bgRect = new Path.Rectangle({
                     point: [0, 0],
                     size: [width, height],
@@ -799,7 +846,7 @@
 
                 if (config.bgType.includes('grid')) {
                     const gridSize = 50;
-                    const strokeColor = config.bgType.includes('beige') ? '#d4c5a9' : '#cbd5e1'; 
+                    const strokeColor = bgGridColor(config.bgType);
                     const gridGroup = new Group();
                     
                     // We need to shift the grid so it matches the originalY phase
@@ -935,8 +982,8 @@
             },
 
             downloadRaster(item, size, filename, fmt) {
-                let scale = 2; 
-                if (size.width * scale > 4000 || size.height * scale > 4000) scale = 1;
+                let scale = parseFloat(document.getElementById('export-scale').value) || 2;
+                while (scale > 1 && (size.width * scale > 8000 || size.height * scale > 8000)) scale -= 0.5;
                 
                 // Explicitly rasterize the exact size at (0,0)
                 // Paper.js rasterize(resolution) figures out bounds automatically.
@@ -958,7 +1005,7 @@
                     const s = sizes[i];
                     if (i > 0) pdf.addPage([s.width, s.height], s.width > s.height ? 'l' : 'p');
                     
-                    let scale = 1.5;
+                    let scale = parseFloat(document.getElementById('export-scale').value) || 2;
                     const raster = group.rasterize({ resolution: 72 * scale, insert: false });
                     const imgData = raster.toDataURL('image/jpeg', 0.85);
                     pdf.addImage(imgData, 'JPEG', 0, 0, s.width, s.height);
@@ -977,10 +1024,11 @@
                     req.onerror = (e) => reject(e);
                 });
             },
-            async getAll() { return new Promise((resolve) => { const tx = this.db.transaction(this.storeName, 'readonly'); const req = tx.objectStore(this.storeName).getAll(); req.onsuccess = () => resolve(req.result || []); }); },
-            async get(id) { return new Promise((resolve) => { const tx = this.db.transaction(this.storeName, 'readonly'); const req = tx.objectStore(this.storeName).get(id); req.onsuccess = () => resolve(req.result); }); },
-            async save(data) { return new Promise((resolve) => { const tx = this.db.transaction(this.storeName, 'readwrite'); tx.objectStore(this.storeName).put(data); tx.oncomplete = () => resolve(); }); },
-            async delete(id) { return new Promise((resolve) => { const tx = this.db.transaction(this.storeName, 'readwrite'); tx.objectStore(this.storeName).delete(id); tx.oncomplete = () => resolve(); }); }
+            _tx(mode, fn) { return new Promise((resolve, reject) => { let req; try { const tx = this.db.transaction(this.storeName, mode); req = fn(tx.objectStore(this.storeName)); tx.oncomplete = () => resolve(req ? req.result : undefined); tx.onerror = () => { Toast.show('資料儲存失敗，請匯出備份'); reject(tx.error); }; tx.onabort = () => { Toast.show('資料儲存被中斷，請匯出備份'); reject(tx.error); }; } catch (e) { Toast.show('資料庫錯誤：' + e.message); reject(e); } }); },
+            async getAll() { return (await this._tx('readonly', st => st.getAll())) || []; },
+            async get(id) { return this._tx('readonly', st => st.get(id)); },
+            async save(data) { return this._tx('readwrite', st => st.put(data)); },
+            async delete(id) { return this._tx('readwrite', st => st.delete(id)); }
         };
 
         const CanvasBackground = {
@@ -998,18 +1046,16 @@
                 const isInfinite = !config.width;
                 const width = config.width || 10000;
                 const height = config.height || 10000;
-                let fillColor = '#FFFFFF';
-                if (config.bgType.includes('beige')) fillColor = '#FFF8E1';
+                let fillColor = bgFillColor(config.bgType);
                 
+                document.body.classList.toggle('dark-board', config.bgType.includes('blackboard'));
                 if (isInfinite) {
                     document.body.style.backgroundColor = fillColor;
-                    document.body.style.backgroundImage = 'none'; 
-                    if (config.bgType.includes('grid')) {
-                        const gridSize = 50;
-                        const strokeColor = config.bgType.includes('beige') ? '#d4c5a9' : '#cbd5e1'; 
-                        this.drawGrid(-5000, -5000, 10000, 10000, gridSize, strokeColor);
-                    }
+                    this.gridConfig = config.bgType.includes('grid') ? config : null;
+                    updateInfiniteGrid();
                 } else {
+                    this.gridConfig = null;
+                    document.body.style.backgroundImage = 'none';
                     document.body.style.backgroundColor = '#E2E8F0';
                     document.body.style.backgroundImage = 'none';
                     for (let i = 0; i < pageCount; i++) {
@@ -1017,7 +1063,7 @@
                         const rect = new Path.Rectangle({ point: [0, yOffset], size: [width, height], fillColor: fillColor, shadowColor: new Color(0,0,0,0.1), shadowBlur: 20, shadowOffset: new Point(0, 5) });
                         if (config.bgType.includes('grid')) {
                             const gridSize = 50;
-                            const strokeColor = config.bgType.includes('beige') ? '#d4c5a9' : '#cbd5e1';
+                            const strokeColor = bgGridColor(config.bgType);
                             this.drawGrid(0, yOffset, width, height, gridSize, strokeColor);
                         }
                         const sepY = yOffset + height + PAGE_GAP/2;
@@ -1041,6 +1087,17 @@
             }
         };
 
+        function updateInfiniteGrid() {
+            const cfg = CanvasBackground.gridConfig;
+            if (!cfg || !window.view) { if (!cfg) document.body.style.backgroundImage = 'none'; return; }
+            const step = 50 * view.zoom;
+            if (step < 6) { document.body.style.backgroundImage = 'none'; return; }
+            const origin = view.projectToView(new Point(0, 0));
+            const c = bgGridColor(cfg.bgType);
+            document.body.style.backgroundImage = `linear-gradient(${c} 1px, transparent 1px), linear-gradient(90deg, ${c} 1px, transparent 1px)`;
+            document.body.style.backgroundSize = `${step}px ${step}px`;
+            document.body.style.backgroundPosition = `${origin.x % step}px ${origin.y % step}px`;
+        }
         function getDragAfterElement(container, y) {
             const draggableElements = [...container.querySelectorAll('.page-list-item:not(.dragging)')];
             return draggableElements.reduce((closest, child) => {
@@ -1061,6 +1118,11 @@
 
             async init() {
                 await DB.init();
+                if (navigator.storage && navigator.storage.persist) {
+                    try { const ok = await navigator.storage.persist(); if (!ok && !localStorage.getItem('MiWhiteboard_PersistWarned')) { localStorage.setItem('MiWhiteboard_PersistWarned','1'); setTimeout(() => Toast.show('瀏覽器未保證保留資料，建議定期備份匯出'), 800); } } catch(e) {}
+                }
+                initBackupAndInstall();
+                document.querySelectorAll('button[title]').forEach(b => { if (!b.getAttribute('aria-label')) b.setAttribute('aria-label', b.title); });
                 this.renderGallery();
                 this.initCreateModal();
                 this.initPageModal();
@@ -1130,7 +1192,7 @@
                 this.pages.forEach((p, idx) => {
                     const div = document.createElement('div');
                     div.className = `page-list-item`;
-                    div.draggable = true;
+                    div.dataset.pageIdx = idx;
                     div.dataset.id = p.id;
                     let displayNum = idx + 1;
                     if (preserveLabels && this.originalPageIndices.has(p.id)) displayNum = this.originalPageIndices.get(p.id);
@@ -1153,11 +1215,17 @@
                         view.center = new Point(pW/2, centerY);
                         document.getElementById('pages-modal').style.display = 'none';
                     };
-                    div.addEventListener('dragstart', (e) => { div.classList.add('dragging'); const rect = div.getBoundingClientRect(); if (e.dataTransfer.setDragImage) e.dataTransfer.setDragImage(div, e.clientX - rect.left, e.clientY - rect.top); this.serializePages(); });
-                    div.addEventListener('dragend', () => { div.classList.remove('dragging'); this.commitPageOrder(); });
+                    const handle = div.querySelector('.drag-handle');
+                    handle.style.touchAction = 'none';
+                    handle.addEventListener('pointerdown', (e) => {
+                        e.preventDefault(); e.stopPropagation();
+                        div.classList.add('dragging'); this.serializePages();
+                        const move = (ev) => { const after = getDragAfterElement(list, ev.clientY); if (after == null) list.appendChild(div); else if (after !== div) list.insertBefore(div, after); };
+                        const up = () => { document.removeEventListener('pointermove', move); document.removeEventListener('pointerup', up); div.classList.remove('dragging'); this.commitPageOrder(); this.renderPageListInModal(true); };
+                        document.addEventListener('pointermove', move); document.addEventListener('pointerup', up);
+                    });
                     list.appendChild(div);
                 });
-                list.addEventListener('dragover', (e) => { e.preventDefault(); const afterElement = getDragAfterElement(list, e.clientY); const draggable = document.querySelector('.dragging'); if (draggable) { if (afterElement == null) list.appendChild(draggable); else list.insertBefore(draggable, afterElement); } });
                 lucide.createIcons();
             },
             
@@ -1169,7 +1237,7 @@
                 newOrderIds.forEach(id => { const page = this.pages.find(p => p.id === id); if(page) newPages.push(page); });
                 this.pages = newPages;
                 project.clear();
-                this.renderAllPages();
+                this.renderAllPages(); History.reset();
                 this.autoSave(); 
             },
             
@@ -1186,9 +1254,11 @@
                 list.forEach(item => {
                     const card = document.createElement('div');
                     card.className = 'canvas-card';
-                    card.innerHTML = `<img class="card-thumb" src="${item.thumbnail || ''}" alt="thumbnail"><div class="card-body"><div><div class="card-title-container"><div class="card-title">${item.name}</div></div><div class="card-date">${new Date(item.updatedAt).toLocaleDateString()} ${new Date(item.updatedAt).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'})}</div></div><div class="card-actions"><button class="icon-btn btn-rename" title="編輯名稱"><i data-lucide="pencil" size="16"></i></button><button class="icon-btn btn-del" title="刪除"><i data-lucide="trash-2" size="16"></i></button></div></div>`;
+                    const thumbSrc = (item.thumbnail && item.thumbnail.startsWith('data:image/')) ? item.thumbnail : '';
+                    card.innerHTML = `<img class="card-thumb" src="${thumbSrc}" alt="thumbnail"><div class="card-body"><div><div class="card-title-container"><div class="card-title"></div></div><div class="card-date">${new Date(item.updatedAt).toLocaleDateString()} ${new Date(item.updatedAt).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'})}</div></div><div class="card-actions"><button class="icon-btn btn-rename" title="編輯名稱" aria-label="編輯名稱"><i data-lucide="pencil" size="16"></i></button><button class="icon-btn btn-del" title="刪除" aria-label="刪除"><i data-lucide="trash-2" size="16"></i></button></div></div>`;
+                    card.querySelector('.card-title').textContent = item.name;
                     card.onclick = (e) => { if (e.target.closest('.icon-btn') || e.target.closest('input')) return; this.openCanvas(item.id); };
-                    card.querySelector('.btn-del').onclick = async (e) => { e.stopPropagation(); const confirmed = await Dialog.confirm('刪除確認', `確定要刪除「${item.name}」嗎？此動作無法復原。`); if(confirmed) { await DB.delete(item.id); this.renderGallery(); } };
+                    card.querySelector('.btn-del').onclick = async (e) => { e.stopPropagation(); const confirmed = await Dialog.confirm('刪除確認', `確定要刪除「${item.name}」嗎？`); if(confirmed) { const backup = JSON.parse(JSON.stringify(item)); await DB.delete(item.id); this.renderGallery(); Toast.show('已刪除畫布', '復原', async () => { await DB.save(backup); this.renderGallery(); }); } };
                     const renameBtn = card.querySelector('.btn-rename');
                     const titleContainer = card.querySelector('.card-title-container');
                     const titleEl = card.querySelector('.card-title');
@@ -1232,7 +1302,7 @@
                 else view.center = new Point(this.currentConfig.width/2, this.currentConfig.height/2);
                 this.renderPageControls();
                 view.update();
-                History.stack = []; History.pointer = -1; History.saveState(); 
+                History.reset(); 
                 setMode('hand');
                 document.getElementById('sub-toolbar').classList.remove('visible');
             },
@@ -1265,7 +1335,7 @@
                         tempLayer.remove();
                     }
                 });
-                paintLayer.activate();
+                fixRasters(paintLayer); paintLayer.activate(); updateInfiniteGrid();
             },
             renderPageControls() {
                 const controls = document.getElementById('page-controls');
@@ -1326,7 +1396,7 @@
                 const newPageId = Date.now().toString();
                 this.pages.push({ id: newPageId, data: null });
                 project.clear();
-                this.renderAllPages();
+                this.renderAllPages(); History.reset();
                 const h = this.currentConfig.height;
                 const w = this.currentConfig.width;
                 const idx = this.pages.length - 1;
@@ -1336,12 +1406,15 @@
             deletePage(idx) {
                 if (this.pages.length <= 1) return;
                 this.serializePages();
-                this.pages.splice(idx, 1);
+                const removed = this.pages.splice(idx, 1)[0];
                 project.clear();
-                this.renderAllPages();
-                this.showPagesModal(); 
+                this.renderAllPages(); History.reset();
+                this.autoSave();
+                this.showPagesModal();
+                Toast.show('已刪除頁面', '復原', () => { this.serializePages(); this.pages.splice(Math.min(idx, this.pages.length), 0, removed); project.clear(); this.renderAllPages(); History.reset(); this.autoSave(); this.showPagesModal(); });
             },
             async saveAndExit() {
+                clearTimeout(this._autoSaveTimer);
                 if (!this.currentCanvasId) return;
                 project.getItems({ data: (d) => d && (d.isLaser || d.isLassoUI || d.isEraserUI) }).forEach(i => i.remove());
                 App.laserTrails = []; App.activeLaserTrail = null; App.lassoPath = null; App.eraserPreview = null; App.rectPath = null;
@@ -1352,7 +1425,7 @@
                 tempCanvas.width = sourceCanvas.width; tempCanvas.height = sourceCanvas.height;
                 const ctx = tempCanvas.getContext('2d');
                 let bgFill = '#F8FAFC'; 
-                if (!this.currentConfig.width) bgFill = this.currentConfig.bgType.includes('beige') ? '#FFF8E1' : '#FFFFFF'; else bgFill = '#E2E8F0'; 
+                if (!this.currentConfig.width) bgFill = bgFillColor(this.currentConfig.bgType); else bgFill = '#E2E8F0'; 
                 ctx.fillStyle = bgFill;
                 ctx.fillRect(0, 0, tempCanvas.width, tempCanvas.height);
                 ctx.drawImage(sourceCanvas, 0, 0);
@@ -1366,17 +1439,24 @@
                 document.body.classList.remove('mode-editor', 'cursor-hand', 'cursor-hand-grabbing');
                 this.renderGallery();
             },
-            async autoSave() {
+            _autoSaveTimer: null,
+            autoSave() {
+                if (!this.currentCanvasId) return;
+                clearTimeout(this._autoSaveTimer);
+                this._autoSaveTimer = setTimeout(() => this.flushAutoSave(), 800);
+            },
+            async flushAutoSave() {
+                clearTimeout(this._autoSaveTimer);
                 if (!this.currentCanvasId) return;
                 this.serializePages();
-                const currentRec = await DB.get(this.currentCanvasId);
-                if(currentRec) { currentRec.pages = this.pages; currentRec.updatedAt = Date.now(); await DB.save(currentRec); }
+                try { const currentRec = await DB.get(this.currentCanvasId); if(currentRec) { currentRec.pages = this.pages; currentRec.config = this.currentConfig; currentRec.updatedAt = Date.now(); await DB.save(currentRec); } } catch(e) { console.error('autoSave failed', e); }
             }
         };
 
         // Added customizable Redmi stylus options and master enable switch
         const Settings = { 
-            palmRejection: false, 
+            palmRejection: true,
+            fixedScreenWidth: false, 
             fingerMode: 'speed', 
             stylusMode: 'pressure',
             stylusShortcutsEnabled: true,
@@ -1411,7 +1491,7 @@
             lassoPath: null, lassoItems: [], lassoState: 'idle', lassoPrevPoint: null, lassoBackup: null,
             activePointers: new Map(), isGesturing: false, prevDist: 0, prevC: null,
             laserTrails: [], activeLaserTrail: null, lastLaserActivity: 0,
-            isTempPanning: false,
+            isTempPanning: false, shapeType: 'rect', shapeStart: null, shapePath: null, shapeSnap: false, shapeHoldTimer: null, textSize: 28, predictedPoint: null, renderQueued: false, lastErasePoint: null,
             backupLayerJSON: null
         };
         
@@ -1448,30 +1528,113 @@
             return json;
         }
 
+        // Incremental history: diff paint-layer children by uid, store only added/removed/changed items
         const History = {
-            stack: [], pointer: -1, maxStates: 30,
+            stack: [], pointer: -1, maxStates: 50, snapshot: new Map(),
+            _layer() { return project.layers.find(l => l.name === 'paint') || project.activeLayer; },
+            _currentMap() {
+                const layer = this._layer(); const map = new Map();
+                [...layer.children].forEach((item, index) => {
+                    if (isUIItem(item)) return;
+                    if (!item.data) item.data = {};
+                    if (!item.data.uid) item.data.uid = uid();
+                    map.set(item.data.uid, { json: item.exportJSON(), index });
+                });
+                return map;
+            },
+            reset() { this.stack = []; this.pointer = -1; this.snapshot = this._currentMap(); this.updateButtons(); },
             saveState() {
-                if (this.pointer < this.stack.length - 1) this.stack = this.stack.slice(0, this.pointer + 1);
-                this.stack.push(getCleanStateJSON());
-                if (this.stack.length > this.maxStates) this.stack.shift(); else this.pointer++;
+                const cur = this._currentMap();
+                const added = [], removed = [], changed = [];
+                cur.forEach((v, id) => { const prev = this.snapshot.get(id); if (!prev) added.push({ id, ...v }); else if (prev.json !== v.json) changed.push({ id, before: prev.json, after: v.json, index: v.index }); });
+                this.snapshot.forEach((v, id) => { if (!cur.has(id)) removed.push({ id, ...v }); });
+                this.snapshot = cur;
+                if (added.length || removed.length || changed.length) {
+                    if (this.pointer < this.stack.length - 1) this.stack = this.stack.slice(0, this.pointer + 1);
+                    this.stack.push({ added, removed, changed });
+                    if (this.stack.length > this.maxStates) this.stack.shift(); else this.pointer++;
+                }
                 this.updateButtons();
-                AppManager.autoSave(); 
+                AppManager.autoSave();
             },
-            undo() { if (this.pointer > 0) { this.pointer--; this.restoreState(); } },
-            redo() { if (this.pointer < this.stack.length - 1) { this.pointer++; this.restoreState(); } },
-            restoreState() { 
-                const paintLayer = project.layers.find(l => l.name === 'paint') || project.activeLayer;
-                clearLasso();
-                if(App.eraserPreview) { App.eraserPreview.remove(); App.eraserPreview = null; }
-                if(App.rectPath) { App.rectPath.remove(); App.rectPath = null; }
-                paintLayer.removeChildren(); 
-                paintLayer.importJSON(this.stack[this.pointer]); 
-                this.updateButtons(); 
-                view.update(); 
-                AppManager.autoSave(); 
+            _restoreItem(json) {
+                const tmp = new Layer();
+                try { tmp.importJSON('["Layer",{"name":"tmp","children":[' + json + ']}]'); const item = tmp.children[0]; if (item) { const clone = item.clone({ insert: false }); tmp.remove(); return clone; } } catch(e) { console.error('history restore', e); }
+                tmp.remove(); return null;
             },
-            updateButtons() { document.getElementById('btn-undo').disabled = this.pointer <= 0; document.getElementById('btn-redo').disabled = this.pointer >= this.stack.length - 1; }
+            _apply(entry, direction) {
+                const layer = this._layer();
+                const byId = new Map();
+                [...layer.children].forEach(i => { if (i.data && i.data.uid) byId.set(i.data.uid, i); });
+                const removeIds = direction === 'undo' ? entry.added : entry.removed;
+                const addBack = direction === 'undo' ? entry.removed : entry.added;
+                removeIds.forEach(({ id }) => { const i = byId.get(id); if (i) i.remove(); });
+                entry.changed.forEach(c => {
+                    const old = byId.get(c.id); const idx = old ? layer.children.indexOf(old) : c.index;
+                    if (old) old.remove();
+                    const item = this._restoreItem(direction === 'undo' ? c.before : c.after);
+                    if (item) layer.insertChild(Math.min(idx, layer.children.length), item);
+                });
+                addBack.slice().sort((a, b) => a.index - b.index).forEach(({ json, index }) => {
+                    const item = this._restoreItem(json);
+                    if (item) layer.insertChild(Math.min(index, layer.children.length), item);
+                });
+                fixRasters(layer);
+                this.snapshot = this._currentMap();
+            },
+            undo() { if (this.pointer >= 0) { clearLasso(); this._apply(this.stack[this.pointer], 'undo'); this.pointer--; this.updateButtons(); view.update(); AppManager.autoSave(); } },
+            redo() { if (this.pointer < this.stack.length - 1) { clearLasso(); this.pointer++; this._apply(this.stack[this.pointer], 'redo'); this.updateButtons(); view.update(); AppManager.autoSave(); } },
+            updateButtons() { document.getElementById('btn-undo').disabled = this.pointer < 0; document.getElementById('btn-redo').disabled = this.pointer >= this.stack.length - 1; }
         };
+
+        let deferredInstallPrompt = null;
+        window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferredInstallPrompt = e; const b = document.getElementById('btn-install-app'); if (b) b.classList.remove('hidden'); });
+        async function promptInstall() {
+            if (deferredInstallPrompt) { deferredInstallPrompt.prompt(); await deferredInstallPrompt.userChoice; deferredInstallPrompt = null; }
+            else Toast.show('用瀏覽器選單「加到主畫面」即可；單檔版無法離線開啟');
+        }
+        function initPwaManifest() {
+            try {
+                const icon = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" rx="20" fill="#005FAF"/><path d="M25 70 L45 30 L60 55 L75 35" stroke="white" stroke-width="7" fill="none" stroke-linecap="round"/></svg>');
+                const manifest = { name: '小米白板', short_name: '小米白板', start_url: location.href, scope: location.href, display: 'fullscreen', background_color: '#F8F9FF', theme_color: '#005FAF', icons: [{ src: icon, sizes: 'any', type: 'image/svg+xml', purpose: 'any' }] };
+                const link = document.createElement('link'); link.rel = 'manifest';
+                link.href = URL.createObjectURL(new Blob([JSON.stringify(manifest)], { type: 'application/manifest+json' }));
+                document.head.appendChild(link);
+                const meta = document.createElement('meta'); meta.name = 'theme-color'; meta.content = '#005FAF'; document.head.appendChild(meta);
+            } catch(e) { console.warn('manifest', e); }
+        }
+        function initBackupAndInstall() {
+            initPwaManifest();
+            document.getElementById('btn-install-app').onclick = () => promptInstall();
+            document.getElementById('btn-backup-export').onclick = async () => {
+                const list = await DB.getAll();
+                const blob = new Blob([JSON.stringify({ app: 'mi_paint', version: 1, exportedAt: new Date().toISOString(), canvases: list }, null, 2)], { type: 'application/json' });
+                const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+                a.download = 'mi_paint_backup_' + new Date().toISOString().slice(0,10) + '.json';
+                document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(a.href);
+                Toast.show('已匯出 ' + list.length + ' 個畫布備份');
+            };
+            const fileInput = document.getElementById('backup-file');
+            document.getElementById('btn-backup-import').onclick = () => fileInput.click();
+            fileInput.onchange = async () => {
+                const file = fileInput.files[0]; fileInput.value = '';
+                if (!file) return;
+                try {
+                    const data = JSON.parse(await file.text());
+                    const canvases = Array.isArray(data) ? data : data.canvases;
+                    if (!Array.isArray(canvases)) throw new Error('格式不符');
+                    const existing = new Set((await DB.getAll()).map(c => c.id));
+                    let count = 0;
+                    for (const c of canvases) {
+                        if (!c || !Array.isArray(c.pages)) continue;
+                        const rec = { ...c, id: existing.has(c.id) ? Date.now().toString() + count : (c.id || Date.now().toString() + count), name: c.name || '未命名畫布', config: c.config || { bgType: 'white', width: null, height: null }, createdAt: c.createdAt || Date.now(), updatedAt: Date.now() };
+                        await DB.save(rec); count++;
+                    }
+                    Toast.show('已匯入 ' + count + ' 個畫布');
+                    AppManager.renderGallery();
+                } catch(e) { Toast.show('匯入失敗：' + e.message); }
+            };
+        }
 
         window.onload = function() {
             SettingsManager.load();
@@ -1505,13 +1668,11 @@
             const coreSize = 6 * scaleFactor;
             for (let i = App.laserTrails.length - 1; i >= 0; i--) {
                 const trail = App.laserTrails[i];
-                if (trail.pathGlow) { trail.pathGlow.remove(); trail.pathGlow = null; }
-                if (trail.pathCore) { trail.pathCore.remove(); trail.pathCore = null; }
                 if (!trail.isDrawing && !trail.vanishing && isGlobalIdle) { trail.vanishing = true; trail.vanishStartTime = now; }
                 let visiblePoints = trail.points;
                 if (trail.vanishing) {
                     const timeSinceVanishStart = now - trail.vanishStartTime;
-                    if (timeSinceVanishStart >= vanishDuration) { App.laserTrails.splice(i, 1); continue; }
+                    if (timeSinceVanishStart >= vanishDuration) { if (trail.pathGlow) trail.pathGlow.remove(); if (trail.pathCore) trail.pathCore.remove(); App.laserTrails.splice(i, 1); continue; }
                     const vanishProgress = timeSinceVanishStart / vanishDuration;
                     const cutoffLen = trail.totalLen * vanishProgress;
                     visiblePoints = trail.points.filter(p => p.len >= cutoffLen);
@@ -1519,31 +1680,48 @@
                 if (visiblePoints.length < 2 && !trail.isDrawing) continue;
                 const strokePoints = visiblePoints.map(p => ({ x: p.x, y: p.y, pressure: p.pressure }));
                 const glowOptions = { size: glowSize, thinning: 0.5, smoothing: 0.5, streamline: 0.5, start: { taper: 0, cap: true }, end: { taper: 0, cap: true } };
-                const outlineGlow = getStroke(strokePoints, glowOptions);
-                const pathDataGlow = window.getSvgPathFromStroke(outlineGlow);
-                trail.pathGlow = new Path({ pathData: pathDataGlow, fillColor: '#FF0000', shadowColor: '#FF0000', shadowBlur: 10 * scaleFactor, opacity: 0.9, insert: true });
-                trail.pathGlow.data = { isLaser: true };
+                if (!trail.pathGlow) { trail.pathGlow = new Path({ fillColor: '#FF0000', shadowColor: '#FF0000', opacity: 0.9, insert: true }); trail.pathGlow.data = { isLaser: true }; }
+                trail.pathGlow.shadowBlur = 4 * scaleFactor;
+                trail.pathGlow.pathData = window.getSvgPathFromStroke(getStroke(strokePoints, glowOptions));
                 const coreOptions = { size: coreSize, thinning: 0.7, smoothing: 0.5, streamline: 0.5, start: { taper: 0, cap: true }, end: { taper: 0, cap: true } };
-                const outlineCore = getStroke(strokePoints, coreOptions);
-                const pathDataCore = window.getSvgPathFromStroke(outlineCore);
-                trail.pathCore = new Path({ pathData: pathDataCore, fillColor: '#FFFFFF', opacity: 1, insert: true });
-                trail.pathCore.data = { isLaser: true };
+                if (!trail.pathCore) { trail.pathCore = new Path({ fillColor: '#FFFFFF', opacity: 1, insert: true }); trail.pathCore.data = { isLaser: true }; }
+                trail.pathCore.pathData = window.getSvgPathFromStroke(getStroke(strokePoints, coreOptions));
             }
         }
 
+        const PRESET_COLORS = ['#1E293B','#EF4444','#F97316','#EAB308','#22C55E','#06B6D4','#3B82F6','#8B5CF6','#EC4899','#FFFFFF'];
+        function recentColors() { try { return JSON.parse(localStorage.getItem('MiWhiteboard_RecentColors') || '[]'); } catch(e) { return []; } }
+        function pushRecentColor(c) { const list = [c, ...recentColors().filter(x => x.toLowerCase() !== c.toLowerCase())].slice(0, 8); localStorage.setItem('MiWhiteboard_RecentColors', JSON.stringify(list)); renderPalette(); }
+        function pickColor(c) { App.strokeColor = c; const t = document.getElementById('color-trigger-btn'); if (t) t.style.background = c; if (colorPickerInstance) colorPickerInstance.color.hexString = c; ToolSettings.save(); pushRecentColor(c); updateSubToolbar(); }
+        function buildSwatchRow() {
+            const row = document.createElement('div'); row.className = 'swatch-row';
+            [...PRESET_COLORS, ...recentColors()].filter((c,i,a)=>a.indexOf(c)===i).slice(0,14).forEach(c => {
+                const b = document.createElement('button'); b.className = 'swatch' + (App.strokeColor.toLowerCase() === c.toLowerCase() ? ' selected' : '');
+                b.style.background = c; b.title = c; b.setAttribute('aria-label', '顏色 ' + c);
+                b.onclick = (e) => { e.stopPropagation(); pickColor(c); };
+                row.appendChild(b);
+            });
+            return row;
+        }
+        function renderPalette() {
+            const pr = document.getElementById('palette-row'), rr = document.getElementById('recent-row');
+            if (pr) { pr.innerHTML=''; PRESET_COLORS.forEach(c=>{ const b=document.createElement('button'); b.className='swatch'; b.style.background=c; b.title=c; b.onclick=()=>pickColor(c); pr.appendChild(b); }); }
+            if (rr) { rr.innerHTML=''; recentColors().forEach(c=>{ const b=document.createElement('button'); b.className='swatch'; b.style.background=c; b.title=c; b.onclick=()=>pickColor(c); rr.appendChild(b); }); }
+        }
         function initColorPicker() {
             colorPickerInstance = new iro.ColorPicker("#iro-picker-container", { width: 200, color: App.strokeColor, layout: [{ component: iro.ui.Wheel, options: { wheelLightness: false } }, { component: iro.ui.Slider, options: { sliderType: 'value' } }] });
             colorPickerInstance.on('color:change', function(color) { 
                 App.strokeColor = color.hexString; 
                 const trigger = document.getElementById('color-trigger-btn'); 
                 if (trigger) trigger.style.background = App.strokeColor;
-                ToolSettings.save(); 
+                ToolSettings.save();
             });
+            renderPalette();
         }
         function toggleColorPopover() {
             const pop = document.getElementById('color-popover');
             const isVisible = pop.classList.contains('visible');
-            if (isVisible) { pop.classList.remove('visible'); setTimeout(() => { if(!pop.classList.contains('visible')) pop.style.display = 'none'; }, 200); } 
+            if (isVisible) { pushRecentColor(App.strokeColor); pop.classList.remove('visible'); setTimeout(() => { if(!pop.classList.contains('visible')) pop.style.display = 'none'; }, 200); } 
             else { pop.style.display = 'flex'; colorPickerInstance.color.hexString = App.strokeColor; requestAnimationFrame(() => pop.classList.add('visible')); }
         }
         document.addEventListener('pointerdown', (e) => { const pop = document.getElementById('color-popover'); const trigger = document.getElementById('color-trigger-btn'); if (pop && pop.classList.contains('visible') && !pop.contains(e.target) && e.target !== trigger) toggleColorPopover(); });
@@ -1555,7 +1733,9 @@
             
             btn.onclick = () => {
                 SettingsManager.load();
-                document.getElementById('palm-check').checked = Settings.palmRejection; 
+                document.getElementById('palm-check').checked = Settings.palmRejection;
+                document.getElementById('fixed-width-check').checked = !!Settings.fixedScreenWidth;
+                document.getElementById('dark-board-check').checked = AppManager.currentConfig.bgType.includes('blackboard');
                 document.getElementById('finger-pressure-mode').value = Settings.fingerMode; 
                 document.getElementById('stylus-pressure-mode').value = Settings.stylusMode;
                 
@@ -1576,6 +1756,17 @@
             const stylusSel = document.getElementById('stylus-pressure-mode');
             
             palmCheck.onchange = (e) => { Settings.palmRejection = e.target.checked; SettingsManager.save(); };
+            document.getElementById('fixed-width-check').onchange = (e) => { Settings.fixedScreenWidth = e.target.checked; SettingsManager.save(); };
+            document.getElementById('dark-board-check').onchange = (e) => {
+                const cfg = AppManager.currentConfig;
+                if (e.target.checked && !cfg.bgType.includes('blackboard')) cfg.bgType = cfg.bgType.replace('white','blackboard').replace('beige','blackboard');
+                if (!e.target.checked) cfg.bgType = cfg.bgType.replace('blackboard','white');
+                if (cfg.bgType === 'blackboard' && e.target.checked) {}
+                CanvasBackground.renderMulti(cfg, AppManager.pages.length);
+                const pl = project.layers.find(l => l.name === 'paint'); if (pl) pl.activate();
+                AppManager.autoSave();
+            };
+            document.getElementById('btn-install-app2').onclick = () => promptInstall();
             fingerSel.onchange = (e) => { Settings.fingerMode = e.target.value; SettingsManager.save(); }; 
             stylusSel.onchange = (e) => { Settings.stylusMode = e.target.value; SettingsManager.save(); };
             
@@ -1724,7 +1915,7 @@
             if (!isStylus && !isMouse && Settings.palmRejection) return -1;
             let mode = isStylus ? Settings.stylusMode : Settings.fingerMode;
             if (App.mode === 'pen' && (App.penType === 'ballpoint' || App.penType === 'highlighter')) return 0.5;
-            if (mode === 'pressure') return (e.pressure !== undefined && e.pressure !== 0) ? e.pressure : 0.5;
+            if (mode === 'pressure') return (e.pressure !== undefined && e.pressure !== 0) ? curvePressure(e.pressure) : 0.5;
             else if (mode === 'speed') { if (!prevPoint) return 0.5; const dist = point.getDistance(prevPoint); const velocity = (Date.now() - lastTime) > 0 ? dist / (Date.now() - lastTime) : 0; return Math.max(0.1, Math.min(1, 1 - (velocity / 3))); } else return 0.5;
         }
 
@@ -1734,7 +1925,7 @@
             
             document.addEventListener('keydown', (e) => { 
                 if(!AppManager.currentCanvasId) return; 
-                if(e.target.tagName === 'INPUT') return;
+                if(e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
                 const key = e.key.toLowerCase();
                 
                 // KeyCodes 33 and 34 for Redmi Smart Stylus / wireless presenter buttons
@@ -1746,16 +1937,26 @@
                 if (key === 'b' || key === 'p') { setMode('pen'); Toast.show('畫筆'); }
                 else if (key === 'e') { setMode('eraser'); Toast.show('橡皮擦'); }
                 else if (key === 'r') { setMode('eraser-rect'); Toast.show('方框擦除'); }
-                else if (key === 'l' || key === 's') { setMode('lasso'); Toast.show('索套'); }
+                else if (key === 'l') { setMode('lasso'); Toast.show('索套'); }
                 else if (key === 'z') { setMode('laser'); Toast.show('雷射筆'); }
                 else if (key === 'h') { setMode('hand'); Toast.show('抓手工具'); }
+                else if (key === 's' && !e.ctrlKey && !e.metaKey) { setMode('shape'); Toast.show('形狀'); }
+                else if (key === 't') { setMode('text'); Toast.show('文字'); }
+                else if (key === 'i') { document.getElementById('image-file').click(); }
                 else if (key === 'delete' || key === 'backspace') { if(App.lassoState === 'selected') deleteSelection(); }
             });
-            ['hand', 'pen', 'eraser', 'eraser-rect', 'lasso', 'laser'].forEach(m => document.getElementById(`tool-${m}`).onclick = () => setMode(m));
+            ['hand', 'pen', 'eraser', 'eraser-rect', 'lasso', 'laser', 'shape', 'text'].forEach(m => document.getElementById(`tool-${m}`).onclick = () => setMode(m));
+            document.getElementById('tool-image').onclick = () => document.getElementById('image-file').click();
+            document.getElementById('image-file').onchange = (e) => { if (e.target.files[0]) insertImageFile(e.target.files[0]); e.target.value = ''; };
+            document.addEventListener('paste', (e) => { if (!AppManager.currentCanvasId) return; const f = [...(e.clipboardData ? e.clipboardData.files : [])].find(f => f.type.startsWith('image/')); if (f) insertImageFile(f); });
+            document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') AppManager.flushAutoSave(); });
+            window.addEventListener('beforeunload', () => { AppManager.flushAutoSave(); });
             document.getElementById('tool-clear').onclick = async () => { 
                 const confirmed = await Dialog.confirm('清空確認', '確定清空整個畫布嗎？此動作可復原。');
                 if(confirmed){ const paintLayer = project.layers.find(l => l.name === 'paint') || project.activeLayer; paintLayer.removeChildren(); clearLasso(); History.saveState(); }
             };
+            document.getElementById('text-editor-ok').onclick = () => commitText();
+            document.getElementById('text-editor-cancel').onclick = () => hideTextEditor();
             document.getElementById('btn-undo').onclick = () => History.undo(); document.getElementById('btn-redo').onclick = () => History.redo();
             document.getElementById('lasso-dup').onclick = duplicateSelection; document.getElementById('lasso-del').onclick = deleteSelection;
         }
@@ -1767,12 +1968,12 @@
                 if (sub.classList.contains('visible')) { sub.classList.remove('visible'); } else { updateSubToolbar(); sub.classList.add('visible'); }
             } else {
                 if (App.mode === 'lasso' && m !== 'lasso') clearLasso();
-                if (App.currentPath) { App.currentPath.remove(); App.currentPath = null; App.currentPoints = []; } 
+                if (App.currentPath) { App.currentPath.remove(); App.currentPath = null; App.currentPoints = []; } if (App.shapePath) { App.shapePath.remove(); App.shapePath = null; } hideTextEditor();
                 App.mode = m;
                 document.querySelectorAll('.main-tools .btn').forEach(b => b.classList.remove('active'));
-                const map = {hand:'tool-hand', pen:'tool-pen', eraser:'tool-eraser', 'eraser-rect':'tool-eraser-rect', lasso:'tool-lasso', laser:'tool-laser'};
+                const map = {hand:'tool-hand', pen:'tool-pen', eraser:'tool-eraser', 'eraser-rect':'tool-eraser-rect', lasso:'tool-lasso', laser:'tool-laser', shape:'tool-shape', text:'tool-text'};
                 if(map[m]) document.getElementById(map[m]).classList.add('active');
-                if(m === 'pen') ToolSettings.apply(App.penType); else if(m.startsWith('eraser')) ToolSettings.apply();
+                if(m === 'pen' || m === 'shape' || m === 'text') { const keepMode = App.mode; App.mode = 'pen'; ToolSettings.apply(App.penType); App.mode = keepMode; } else if(m.startsWith('eraser')) ToolSettings.apply();
                 if (m === 'hand') { document.body.classList.add('cursor-hand'); sub.classList.remove('visible'); } 
                 else { document.body.classList.remove('cursor-hand', 'cursor-hand-grabbing'); updateSubToolbar(); sub.classList.remove('visible'); }
             }
@@ -1800,7 +2001,9 @@
                 if (App.mode === 'pen') startPenStroke(p, pressure); 
                 else if (App.mode === 'eraser') { App.backupLayerJSON = getCleanStateJSON(); eraseAt(p); }
                 else if (App.mode === 'eraser-rect') startRectEraser(p); 
-                else if (App.mode === 'lasso') handleLassoDown(p); 
+                else if (App.mode === 'lasso') handleLassoDown(p);
+                else if (App.mode === 'shape') startShape(p);
+                else if (App.mode === 'text') handleTextDown(p, e); 
                 else if (App.mode === 'laser') { 
                     const trail = { id: Date.now(), points: [{x: p.x, y: p.y, pressure: pressure, len: 0}], pathGlow: null, pathCore: null, isDrawing: true, vanishing: false, vanishStartTime: 0, liftTime: null, totalLen: 0 };
                     App.laserTrails.push(trail); App.activeLaserTrail = trail; App.lastLaserActivity = Date.now();
@@ -1814,7 +2017,7 @@
             if ((App.mode === 'hand' || App.isTempPanning) && App.activePointers.size === 1 && e.buttons) {
                 const current = { x: e.clientX, y: e.clientY };
                 if (App.prevC) { const delta = new Point(App.prevC.x - current.x, App.prevC.y - current.y); view.center = view.center.add(delta.divide(view.zoom)); }
-                App.prevC = current; return;
+                App.prevC = current; updateInfiniteGrid(); return;
             }
             if (App.activePointers.size === 1 && !App.isGesturing && (e.buttons || e.pointerType === 'touch')) {
                 const isStylusOrMouse = e.pointerType === 'pen' || e.pointerType === 'mouse';
@@ -1825,9 +2028,14 @@
                 if (App.mode !== 'laser' && !isPointAllowed(currentP)) { if (App.mode === 'pen' && App.currentPath) finalizeStroke(); return; }
                 if (App.mode === 'pen' && App.currentPath) { 
                     if (App.penDrawMode === 'line') { const pt = view.viewToProject(new Point(e.clientX, e.clientY)); const start = App.currentPoints[0]; App.currentPoints = [start, { x: pt.x, y: pt.y, pressure: 0.5 }]; } 
-                    else { rawEvents.forEach(evt => { const pt = view.viewToProject(new Point(evt.clientX, evt.clientY)); const pressure = getInputPressure(evt, pt, lastP, App.lastPointTime); App.currentPoints.push({ x: pt.x, y: pt.y, pressure: pressure }); App.lastPointTime = Date.now(); }); }
-                    renderCurrentStroke(); 
-                } 
+                    else { const minDist = 2.5 / view.zoom; rawEvents.forEach(evt => { const pt = view.viewToProject(new Point(evt.clientX, evt.clientY)); let pressure = getInputPressure(evt, pt, lastP, App.lastPointTime); if (App.lastPressure != null) pressure = App.lastPressure + (pressure - App.lastPressure) * 0.35; App.lastRawPoint = { x: pt.x, y: pt.y, pressure: pressure }; const last = App.currentPoints[App.currentPoints.length - 1]; if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= minDist) { App.currentPoints.push({ x: pt.x, y: pt.y, pressure: pressure }); App.lastPressure = pressure; } App.lastPointTime = Date.now(); }); }
+                    App.predictedPoint = null;
+                    if (App.penDrawMode !== 'line' && e.getPredictedEvents) {
+                        const preds = e.getPredictedEvents();
+                        if (preds && preds.length) { const pe = preds[preds.length - 1]; const pp = view.viewToProject(new Point(pe.clientX, pe.clientY)); const last = App.currentPoints[App.currentPoints.length - 1]; if (last && Math.hypot(pp.x - last.x, pp.y - last.y) <= 40 / view.zoom) App.predictedPoint = { x: pp.x, y: pp.y, pressure: App.lastPressure != null ? App.lastPressure : 0.5 }; }
+                    }
+                    scheduleRenderStroke();
+                }
                 else if (App.mode === 'laser' && App.activeLaserTrail) {
                     App.lastLaserActivity = Date.now();
                     rawEvents.forEach(evt => {
@@ -1836,7 +2044,7 @@
                         trail.totalLen += dist; trail.points.push({ x: pt.x, y: pt.y, pressure: e.pressure || 0.5, len: trail.totalLen });
                     });
                 }
-                else { const p = view.viewToProject(new Point(e.clientX, e.clientY)); if (App.mode === 'eraser') eraseAt(p); else if (App.mode === 'eraser-rect') updateRectEraser(p); else if (App.mode === 'lasso') handleLassoMove(p); }
+                else { const p = view.viewToProject(new Point(e.clientX, e.clientY)); if (App.mode === 'eraser') eraseAt(p); else if (App.mode === 'eraser-rect') updateRectEraser(p); else if (App.mode === 'lasso') handleLassoMove(p); else if (App.mode === 'shape') updateShape(p, e.shiftKey); }
             }
         }
         function onPointerUp(e) {
@@ -1844,11 +2052,12 @@
             if (App.mode === 'hand') { document.body.classList.remove('cursor-hand-grabbing'); App.prevC = null; }
             if (App.isTempPanning) { App.isTempPanning = false; document.body.classList.remove('cursor-hand-grabbing'); App.prevC = null; return; }
             if (wasGesturing) { if (App.lassoState === 'selected') updateLassoMenu(); return; }
-            App.backupLayerJSON = null;
+            App.backupLayerJSON = null; App.lastErasePoint = null;
             if (App.mode === 'pen' && App.currentPath) finalizeStroke(); 
             else if (App.mode === 'eraser') { if (App.eraserPreview) { App.eraserPreview.remove(); App.eraserPreview = null; } History.saveState(); } 
             else if (App.mode === 'eraser-rect') finalizeRectEraser(); 
             else if (App.mode === 'lasso') handleLassoUp();
+            else if (App.mode === 'shape' && App.shapePath) finalizeShape();
             else if (App.mode === 'laser' && App.activeLaserTrail) { App.activeLaserTrail.isDrawing = false; App.activeLaserTrail.liftTime = Date.now(); App.activeLaserTrail = null; App.lastLaserActivity = Date.now(); }
         }
 
@@ -1858,20 +2067,29 @@
 
         function startPenStroke(point, pressure) { 
             ensurePaintLayer(); clearLasso(); let p = pressure; if (App.penDrawMode === 'line') p = 0.5;
-            App.currentPoints = [{ x: point.x, y: point.y, pressure: p }]; 
+            App.currentPoints = [{ x: point.x, y: point.y, pressure: p }]; App.lastPressure = p; App.lastRawPoint = null; 
             App.currentPath = new Path({ fillColor: App.strokeColor, opacity: App.strokeOpacity, blendMode: App.penType === 'highlighter' ? 'multiply' : 'normal', insert: true }); 
             App.currentPath.fillRule = 'nonzero';
         }
-        function renderCurrentStroke() { 
-            if (!App.currentPath || App.currentPoints.length < 1) return; 
-            let options = { size: App.strokeWidth, start: { taper: 0, cap: true }, end: { taper: 0, cap: true }, simulatePressure: false, streamline: 0.5 }; 
-            if (App.penDrawMode === 'line') { options.thinning = 0; options.smoothing = 0; options.streamline = 0; options.easing = (t) => t; options.start = { taper: 0, cap: true }; options.end = { taper: 0, cap: true }; } 
-            else { if (App.penType === 'fountain') { options.thinning = 0.8; options.smoothing = 0.5; } else options.thinning = 0; }
-            const outline = getStroke(App.currentPoints, options); App.currentPath.pathData = window.getSvgPathFromStroke(outline); 
+        function scheduleRenderStroke() {
+            if (App.renderQueued) return; App.renderQueued = true;
+            requestAnimationFrame(() => { App.renderQueued = false; renderCurrentStroke(); });
+        }
+        function renderCurrentStroke() {
+            if (!App.currentPath || App.currentPoints.length < 1) return;
+            const size = Settings.fixedScreenWidth ? App.strokeWidth / view.zoom : App.strokeWidth;
+            let options = { size, start: { taper: 0, cap: true }, end: { taper: 0, cap: true }, simulatePressure: false, streamline: 0.65 };
+            if (App.penDrawMode === 'line') { options.thinning = 0; options.smoothing = 0; options.streamline = 0; options.easing = (t) => t; }
+            else if (App.penType === 'fountain') { options.thinning = 0.8; options.smoothing = 0.65; options.start = { taper: size * 1.2, cap: true }; options.end = { taper: size * 1.2, cap: true }; }
+            else options.thinning = 0;
+            const pts = App.predictedPoint ? [...App.currentPoints, App.predictedPoint] : App.currentPoints;
+            const outline = getStroke(pts, options); App.currentPath.pathData = window.getSvgPathFromStroke(outline);
         }
         
         // Robust stroke finalized - direct cloning bypassing buggy boolean operations
-        function finalizeStroke() { 
+        function finalizeStroke() {
+            App.predictedPoint = null;
+            if (App.penDrawMode !== 'line' && App.lastRawPoint) { const last = App.currentPoints[App.currentPoints.length - 1]; if (!last || Math.hypot(App.lastRawPoint.x - last.x, App.lastRawPoint.y - last.y) > 0.01) App.currentPoints.push(App.lastRawPoint); App.lastRawPoint = null; }
             if (App.penDrawMode === 'line' && App.currentPoints.length === 1) { 
                 const p = App.currentPoints[0]; 
                 App.currentPoints.push({ x: p.x, y: p.y, pressure: 0.5 }); 
@@ -1888,7 +2106,7 @@
                 normalized.fillColor = App.strokeColor; 
                 normalized.opacity = App.strokeOpacity; 
                 normalized.blendMode = App.penType === 'highlighter' ? 'multiply' : 'normal'; 
-                normalized.fillRule = 'nonzero';
+                normalized.fillRule = 'nonzero'; normalized.data = { uid: uid() };
                 
                 if (!normalized.parent) {
                     ensurePaintLayer().addChild(normalized); 
@@ -1900,8 +2118,10 @@
             History.saveState(); 
         }
         
-        function eraseAt(point) { 
-            if (App.eraserPreview) App.eraserPreview.remove(); 
+        function eraseAt(point) {
+            if (App.lastErasePoint && point.getDistance(App.lastErasePoint) < App.eraserSize * 0.25) return;
+            App.lastErasePoint = point.clone();
+            if (App.eraserPreview) App.eraserPreview.remove();
             App.eraserPreview = new Path.Circle({ center: point, radius: App.eraserSize, strokeColor: '#EF4444', fillColor: new Color(1,0,0,0.2), strokeWidth: 1/view.zoom, data: { isEraserUI: true } }); 
             performErase(new Path.Circle({ center: point, radius: App.eraserSize, insert: false })); 
         }
@@ -1916,12 +2136,15 @@
         function finalizeRectEraser() { if (App.rectPath) { performErase(new Path.Rectangle(App.rectPath.bounds)); App.rectPath.remove(); App.rectPath = null; History.saveState(); } }
         function performErase(eraserItem) {
             const paintLayer = ensurePaintLayer();
-            const items = paintLayer.children.filter(i => i !== App.eraserPreview && i !== App.rectPath && !i.data.isLassoUI && !i.data.isLaser && !i.data.isEraserUI);
+            const eb = eraserItem.bounds.expand(2);
+            const items = paintLayer.children.filter(i => i !== App.eraserPreview && i !== App.rectPath && !isUIItem(i) && i.bounds.intersects(eb));
             for (let i = items.length - 1; i >= 0; i--) {
                 let item = items[i];
+                const isPathLike = item instanceof Path || item instanceof CompoundPath;
+                if (!isPathLike) { if (eb.contains(item.bounds.center) || item.bounds.intersects(eb)) item.remove(); continue; }
                 if (!item.intersects(eraserItem) && !eraserItem.contains(item.position) && !item.contains(eraserItem.position)) continue;
                 if (App.eraserMode === 'object') item.remove();
-                else { const result = item.subtract(eraserItem); item.remove(); const chunks = separateDisjointPaths(result); for (let c of chunks) { c.fillColor = item.fillColor; c.opacity = item.opacity; c.blendMode = item.blendMode; if (Math.abs(c.area) > 2) paintLayer.addChild(c); } if (result !== chunks[0] && result.parent) result.remove(); }
+                else { const result = item.subtract(eraserItem); const oldData = item.data; item.remove(); const chunks = separateDisjointPaths(result); for (let c of chunks) { c.fillColor = item.fillColor; c.opacity = item.opacity; c.blendMode = item.blendMode; c.data = { uid: uid() }; if (Math.abs(c.area) > 2) paintLayer.addChild(c); } if (result !== chunks[0] && result.parent) result.remove(); }
             }
         }
         function separateDisjointPaths(item) { if (item instanceof Path) return [item]; if (item instanceof CompoundPath) { const children = item.removeChildren(); item.remove(); if (!children.length) return []; children.sort((a,b)=>Math.abs(b.area)-Math.abs(a.area)); const islands = []; for(let child of children){ let p = islands.find(isl => isl.body.bounds.contains(child.bounds) && isl.body.contains(child.firstSegment.point)); if(p) p.holes.push(child); else islands.push({body:child, holes:[]}); } return islands.map(isl => isl.holes.length ? new CompoundPath({children:[isl.body, ...isl.holes]}) : isl.body); } return [item]; }
@@ -1939,8 +2162,8 @@
         }
         function handleLassoUp() { 
             if (App.lassoState === 'drawing') { 
-                App.lassoPath.closed = true; App.lassoPath.simplify(10); const geo = App.lassoPath; 
-                App.lassoItems = ensurePaintLayer().children.filter(i => !i.data.isLassoUI && !i.data.isLaser && !i.data.isEraserUI && (geo.contains(i.bounds.center) || geo.intersects(i))); 
+                App.lassoPath.closed = true; App.lassoPath.simplify(10 / view.zoom); const geo = App.lassoPath; 
+                App.lassoItems = ensurePaintLayer().children.filter(i => { if (isUIItem(i)) return false; if (geo.contains(i.bounds.center)) return true; try { return geo.intersects(i); } catch(e) { return geo.bounds.intersects(i.bounds); } }); 
                 if (App.lassoItems.length > 0) { App.lassoState = 'selected'; App.lassoPath.strokeColor = '#3B82F6'; App.lassoPath.fillColor = new Color(0.23,0.51,0.96,0.05); updateLassoVisuals(); showLassoMenu(App.lassoPath.bounds); } else { clearLasso(); } 
             } else if (App.lassoState === 'moving') { App.lassoState = 'selected'; History.saveState(); } 
         }
@@ -1954,6 +2177,97 @@
         function deleteSelection() { App.lassoItems.forEach(i => i.remove()); clearLasso(); History.saveState(); }
         function duplicateSelection() { const offset = new Point(20,20); const newItems = []; App.lassoItems.forEach(i => { const c = i.clone(); c.position = c.position.add(offset); ensurePaintLayer().addChild(c); newItems.push(c); }); App.lassoItems = newItems; if(App.lassoPath) { App.lassoPath.position = App.lassoPath.position.add(offset); App.lassoPath.bringToFront(); updateLassoMenu(); } History.saveState(); }
 
+        function snapShapePoint(start, p, shift) {
+            let dx = p.x - start.x, dy = p.y - start.y;
+            if (App.shapeType === 'arrow' || App.shapeType === 'line') {
+                if (shift || App.shapeSnap) { const ang = Math.round(Math.atan2(dy, dx) / (Math.PI / 12)) * (Math.PI / 12); const len = Math.hypot(dx, dy); dx = Math.cos(ang) * len; dy = Math.sin(ang) * len; }
+            } else if (shift || App.shapeSnap || Math.abs(Math.abs(dx) - Math.abs(dy)) < 12 / view.zoom) {
+                const m = Math.max(Math.abs(dx), Math.abs(dy)); dx = Math.sign(dx || 1) * m; dy = Math.sign(dy || 1) * m;
+            }
+            return new Point(start.x + dx, start.y + dy);
+        }
+        function buildShape(start, end) {
+            const w = Settings.fixedScreenWidth ? Math.max(1, App.strokeWidth / view.zoom) : Math.max(1, App.strokeWidth * 0.6);
+            const style = { strokeColor: App.strokeColor, strokeWidth: w, strokeCap: 'round', strokeJoin: 'round', fillColor: null, opacity: App.strokeOpacity };
+            if (App.shapeType === 'rect') return new Path.Rectangle({ from: start, to: end, ...style });
+            if (App.shapeType === 'ellipse') return new Path.Ellipse({ rectangle: new Rectangle(start, end), ...style });
+            if (App.shapeType === 'line') return new Path.Line({ from: start, to: end, ...style });
+            const dir = end.subtract(start); const len = Math.max(dir.length, 1); const unit = dir.divide(len);
+            const headLen = Math.min(28 / view.zoom + w * 2, len * 0.4);
+            const left = end.subtract(unit.multiply(headLen)).add(unit.rotate(150).multiply(headLen * 0.55));
+            const right = end.subtract(unit.multiply(headLen)).add(unit.rotate(-150).multiply(headLen * 0.55));
+            const shaft = new Path.Line({ from: start, to: end, ...style });
+            const head = new Path({ segments: [left, end, right], ...style });
+            return new Group([shaft, head]);
+        }
+        function startShape(p) {
+            ensurePaintLayer(); clearLasso();
+            App.shapeStart = p; App.shapeSnap = false;
+            App.shapePath = buildShape(p, p);
+            clearTimeout(App.shapeHoldTimer);
+            App.shapeHoldTimer = setTimeout(() => { App.shapeSnap = true; if (App.shapePath && App.shapeLast) updateShape(App.shapeLast, false); Toast.show('已吸附'); }, 550);
+        }
+        function updateShape(p, shift) {
+            if (!App.shapePath || !App.shapeStart) return;
+            App.shapeLast = p;
+            const end = snapShapePoint(App.shapeStart, p, shift);
+            const fresh = buildShape(App.shapeStart, end);
+            App.shapePath.remove(); App.shapePath = fresh;
+        }
+        function finalizeShape() {
+            clearTimeout(App.shapeHoldTimer);
+            if (!App.shapePath) return;
+            if (App.shapePath.bounds.width < 2 / view.zoom && App.shapePath.bounds.height < 2 / view.zoom) { App.shapePath.remove(); App.shapePath = null; return; }
+            App.shapePath.data = { uid: uid() };
+            ensurePaintLayer().addChild(App.shapePath);
+            App.shapePath = null; App.shapeStart = null;
+            History.saveState();
+        }
+        let editingTextItem = null, pendingTextPoint = null;
+        function hideTextEditor() { const ed = document.getElementById('text-editor'); if (ed) ed.style.display = 'none'; editingTextItem = null; }
+        function handleTextDown(p, e) {
+            ensurePaintLayer();
+            const hit = [...ensurePaintLayer().children].reverse().find(i => i.className === 'PointText' && i.bounds.expand(6 / view.zoom).contains(p));
+            editingTextItem = hit || null; pendingTextPoint = p;
+            const ed = document.getElementById('text-editor'); const input = document.getElementById('text-editor-input');
+            input.value = hit ? hit.content : '';
+            ed.style.display = 'block';
+            ed.style.left = Math.min(e.clientX, window.innerWidth - 250) + 'px';
+            ed.style.top = Math.min(e.clientY, window.innerHeight - 170) + 'px';
+            setTimeout(() => input.focus(), 30);
+        }
+        function commitText() {
+            const input = document.getElementById('text-editor-input');
+            const text = input.value.trim();
+            if (editingTextItem) { if (text) editingTextItem.content = text; else editingTextItem.remove(); }
+            else if (text && pendingTextPoint) {
+                const item = new PointText({ point: pendingTextPoint, content: text, fontSize: App.textSize / view.zoom, fillColor: App.strokeColor, fontFamily: 'Roboto, sans-serif' });
+                item.data = { uid: uid() };
+                ensurePaintLayer().addChild(item);
+            }
+            hideTextEditor(); History.saveState();
+        }
+        function insertImageFile(file) {
+            if (!AppManager.currentCanvasId) { Toast.show('先開啟畫布再插入圖片'); return; }
+            const reader = new FileReader();
+            reader.onload = () => {
+                const img = new Image();
+                img.onload = () => {
+                    ensurePaintLayer();
+                    const maxW = view.bounds.width * 0.6, maxH = view.bounds.height * 0.6;
+                    const scale = Math.min(maxW / img.naturalWidth, maxH / img.naturalHeight, 1);
+                    const raster = new Raster({ source: reader.result, position: view.center });
+                    raster.data = { uid: uid(), src: reader.result };
+                    const applySize = () => { if (raster.width) raster.scale((img.naturalWidth * scale) / raster.width); };
+                    if (raster.loaded) applySize(); else raster.onLoad = applySize;
+                    ensurePaintLayer().addChild(raster);
+                    History.saveState();
+                    Toast.show('已插入圖片，可用索套移動');
+                };
+                img.src = reader.result;
+            };
+            reader.readAsDataURL(file);
+        }
         function updateSubToolbar() {
             const el = document.getElementById('sub-toolbar'); el.innerHTML = '';
             if (App.mode === 'pen') {
@@ -1964,16 +2278,31 @@
                 const cw = document.createElement('div'); cw.className='setting-item'; cw.innerHTML=`<div id="color-trigger-btn" class="color-trigger" style="background:${App.strokeColor}"></div>`; cw.onclick = (e) => { e.stopPropagation(); toggleColorPopover(); }; el.appendChild(cw);
                 const sliderGroup = document.createElement('div'); sliderGroup.className = 'slider-group';
                 addSlider(sliderGroup,'粗細',1,40,App.strokeWidth,v=>{App.strokeWidth=v; ToolSettings.save();}); addSlider(sliderGroup,'透明度',1,100,App.strokeOpacity*100,v=>{App.strokeOpacity=v/100; ToolSettings.save();}); el.appendChild(sliderGroup);
+                const fw = document.createElement('div'); fw.className = 'opt-group';
+                const fwb = document.createElement('div'); fwb.className = 'opt-btn' + (Settings.fixedScreenWidth ? ' selected' : ''); fwb.innerText = '固定筆寬';
+                fwb.onclick = () => { Settings.fixedScreenWidth = !Settings.fixedScreenWidth; SettingsManager.save(); updateSubToolbar(); };
+                fw.appendChild(fwb); el.appendChild(fw);
+                el.appendChild(buildSwatchRow());
             } else if (App.mode.startsWith('eraser')) {
                 const g=document.createElement('div'); g.className='opt-group';
                 [{id:'standard',t:'擦部分'}, {id:'object',t:'擦整條'}].forEach(o=>{ const d=document.createElement('div'); d.className=`opt-btn ${App.eraserMode===o.id?'selected':''}`; d.innerText=o.t; d.onclick=()=>{App.eraserMode=o.id; ToolSettings.save(); updateSubToolbar();}; g.appendChild(d); }); el.appendChild(g);
                 if(App.mode==='eraser') addSlider(el,'大小',5,100,App.eraserSize,v=>{App.eraserSize=v; ToolSettings.save();});
+            } else if (App.mode === 'shape') {
+                const g = document.createElement('div'); g.className='opt-group';
+                [{id:'rect',t:'矩形'},{id:'ellipse',t:'圓形'},{id:'arrow',t:'箭頭'},{id:'line',t:'直線'}].forEach(o=>{ const d=document.createElement('div'); d.className=`opt-btn ${App.shapeType===o.id?'selected':''}`; d.innerText=o.t; d.onclick=()=>{App.shapeType=o.id; updateSubToolbar();}; g.appendChild(d); });
+                el.appendChild(g);
+                const hint = document.createElement('span'); hint.style.cssText='font-size:12px;color:var(--m3-on-surface-variant)'; hint.innerText='拖曳繪製，長按吸附'; el.appendChild(hint);
+                el.appendChild(buildSwatchRow());
+            } else if (App.mode === 'text') {
+                const hint = document.createElement('span'); hint.style.cssText='font-size:12px;color:var(--m3-on-surface-variant)'; hint.innerText='點畫布輸入，點已有文字可編輯'; el.appendChild(hint);
+                addSlider(el,'字級',14,72,App.textSize,v=>{App.textSize=v;});
+                el.appendChild(buildSwatchRow());
             } else if (App.mode === 'lasso') { el.innerHTML = '<span style="color:var(--m3-on-surface-variant);font-size:12px">圈選後可移動、複製或刪除</span>'; } else if (App.mode === 'laser') { el.innerHTML = '<span style="color:var(--m3-on-surface-variant);font-size:12px">停止書寫 0.8 秒後軌跡自動消失</span>'; }
         }
         function addSlider(p,l,min,max,v,cb){ const w=document.createElement('div'); w.className='setting-item'; w.innerHTML=`<span style="font-size:12px">${l}</span><input type="range" min="${min}" max="${max}" value="${v}">`; w.querySelector('input').oninput=(e)=>cb(parseInt(e.target.value)); p.appendChild(w); }
 
         function startGesture() { 
-            App.isGesturing = true; if(App.currentPath){App.currentPath.remove();App.currentPath=null;} 
+            App.isGesturing = true; if (App.mode === 'pen' && App.currentPath) finalizeStroke(); if (App.mode === 'shape' && App.shapePath) finalizeShape();
             if(App.eraserPreview) { App.eraserPreview.remove(); App.eraserPreview = null; }
             if(App.rectPath) { App.rectPath.remove(); App.rectPath = null; }
             if (App.mode === 'eraser' && App.backupLayerJSON) { const paintLayer = project.layers.find(l => l.name === 'paint') || project.activeLayer; paintLayer.removeChildren(); paintLayer.importJSON(App.backupLayerJSON); App.backupLayerJSON = null; }
@@ -1990,14 +2319,14 @@
         function handleGesture() { 
             const p=Array.from(App.activePointers.values()); const dist=Math.hypot(p[0].x-p[1].x,p[0].y-p[1].y); const c={x:(p[0].x+p[1].x)/2, y:(p[0].y+p[1].y)/2}; 
             if(App.prevDist>0){ 
-                let s=dist/App.prevDist; if (view.zoom * s < 0.01) s = 0.01 / view.zoom;
+                let s=clampZoomFactor(view.zoom, dist/App.prevDist);
                 const p1=view.viewToProject(new Point(App.prevC.x,App.prevC.y)); view.scale(s,p1); view.center=view.center.add(p1.subtract(view.viewToProject(new Point(c.x,c.y)))); updateZoomToast();
             } 
-            App.prevDist=dist; App.prevC=c; updateLassoVisuals(); if(App.eraserPreview) App.eraserPreview.strokeWidth=1/view.zoom; 
+            App.prevDist=dist; App.prevC=c; updateLassoVisuals(); updateInfiniteGrid(); if(App.eraserPreview) App.eraserPreview.strokeWidth=1/view.zoom; 
         }
         function onWheel(e) { 
-            e.preventDefault(); let z = e.deltaY>0?1/1.05:1.05; if (view.zoom * z < 0.01) z = 0.01 / view.zoom;
-            view.scale(z, view.viewToProject(new Point(e.clientX, e.clientY))); updateZoomToast(); updateLassoVisuals(); updateLassoMenu(); 
+            e.preventDefault(); let z = clampZoomFactor(view.zoom, e.deltaY>0?1/1.05:1.05);
+            view.scale(z, view.viewToProject(new Point(e.clientX, e.clientY))); updateZoomToast(); updateLassoVisuals(); updateLassoMenu(); updateInfiniteGrid();
         }
 
     </script>
