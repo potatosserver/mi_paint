@@ -3,7 +3,7 @@
 <html lang="zh-TW">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
     <title>小米白板</title>
     
     <script src="https://unpkg.com/lucide@0.469.0/dist/umd/lucide.min.js"></script>
@@ -437,6 +437,82 @@
         .toggle-thumb{transition:transform .4s var(--spring)}
         input[type=range]{accent-color:var(--m3-primary)}
         :focus-visible{outline:3px solid var(--m3-primary);outline-offset:2px}
+
+        /* ===== Responsive adaptive layer (content-driven breakpoints) ===== */
+        :root{--safe-t:env(safe-area-inset-top,0px);--safe-b:env(safe-area-inset-bottom,0px);--safe-l:env(safe-area-inset-left,0px);--safe-r:env(safe-area-inset-right,0px)}
+        #canvas{width:100dvw;height:100dvh}
+        .editor-header-bar{top:calc(12px + var(--safe-t));left:calc(12px + var(--safe-l));right:calc(12px + var(--safe-r))}
+        .ui-top-center{top:calc(72px + var(--safe-t));max-width:min(96dvw,1100px)}
+        .panel{max-width:100%;box-sizing:border-box}
+        #zoom-indicator{bottom:calc(20px + var(--safe-b));right:calc(20px + var(--safe-r))}
+        #shortcut-toast{bottom:calc(30px + var(--safe-b));max-width:calc(100dvw - 32px);box-sizing:border-box;text-align:center}
+        #color-popover{max-width:calc(100dvw - 24px);box-sizing:border-box;max-height:calc(100dvh - 180px);overflow-y:auto}
+        .modal-overlay{padding:calc(12px + var(--safe-t)) calc(12px + var(--safe-r)) calc(12px + var(--safe-b)) calc(12px + var(--safe-l));box-sizing:border-box}
+        .modal-content{max-width:min(420px,100%);max-height:100%}
+        .home-header{padding-left:calc(24px + var(--safe-l));padding-right:calc(24px + var(--safe-r));padding-top:calc(28px + var(--safe-t))}
+        .gallery-container{padding-bottom:calc(120px + var(--safe-b))}
+        .fab-add{bottom:calc(32px + var(--safe-b));right:calc(32px + var(--safe-r))}
+        #text-editor{max-width:calc(100dvw - 24px);box-sizing:border-box}
+        #lasso-actions{max-width:calc(100dvw - 16px);box-sizing:border-box}
+        #text-editor textarea{max-width:100%}
+        .sub-tools{max-width:min(94dvw,900px);box-sizing:border-box}
+        @media (hover:none){
+            .canvas-card:hover,.fab-add:hover,.btn:hover,.opt-btn:hover,.swatch:hover{transform:none}
+            .canvas-card:hover{box-shadow:none}
+        }
+        /* Compact <600px: phone */
+        @media (max-width:599px){
+            .home-title{font-size:24px}
+            .home-header{padding:calc(16px + var(--safe-t)) calc(16px + var(--safe-r)) 4px calc(16px + var(--safe-l));gap:8px}
+            .home-actions{gap:2px;flex-shrink:0}
+            .gallery-container{grid-template-columns:1fr;padding:16px calc(16px + var(--safe-r)) calc(110px + var(--safe-b)) calc(16px + var(--safe-l));gap:16px}
+            .card-thumb{height:120px}
+            .fab-add{width:56px;height:56px;border-radius:18px;bottom:calc(20px + var(--safe-b));right:calc(20px + var(--safe-r))}
+            .editor-header-bar{height:44px;padding:0 6px;top:calc(8px + var(--safe-t));left:calc(8px + var(--safe-l));right:calc(8px + var(--safe-r))}
+            .header-left,.header-right{gap:0;min-width:0}
+            .header-center{left:48px;right:150px}
+            .nav-title-display{font-size:13px;text-align:left}
+            .nav-btn{width:40px;height:40px}
+            .ui-top-center{top:calc(60px + var(--safe-t));width:calc(100dvw - 16px);max-width:calc(100dvw - 16px)}
+            .panel{overflow-x:auto;overflow-y:hidden;justify-content:flex-start;scrollbar-width:none;-webkit-overflow-scrolling:touch;touch-action:pan-x;padding:5px}
+            .panel::-webkit-scrollbar{display:none}
+            .btn{width:42px;height:42px}
+            .divider{display:none}
+            .sub-tools{max-width:calc(100dvw - 16px);padding:8px 10px}
+            .opt-btn{padding:7px 12px}
+            input[type=range]{width:64px}
+            #color-popover{top:calc(150px + var(--safe-t));padding:14px}
+            .modal-content{padding:20px;border-radius:28px}
+            .modal-title{font-size:20px}
+            .export-grid,.bg-grid,.m3-select-grid{grid-template-columns:1fr 1fr;gap:8px}
+            .dialog-actions{flex-wrap:wrap}
+            #zoom-indicator{bottom:calc(12px + var(--safe-b));right:calc(12px + var(--safe-r))}
+        }
+        @media (max-width:380px){
+            .header-center{display:none}
+            .export-grid,.bg-grid,.m3-select-grid{grid-template-columns:1fr}
+            .home-title{font-size:21px}
+        }
+        /* Medium 600-1024px: tablet (primary) */
+        @media (min-width:600px) and (max-width:1024px){
+            .gallery-container{grid-template-columns:repeat(auto-fill,minmax(210px,1fr));max-width:1000px}
+            .panel{overflow-x:auto;scrollbar-width:none;max-width:calc(100dvw - 24px)}
+            .panel::-webkit-scrollbar{display:none}
+        }
+        /* Expanded >1024px: desktop */
+        @media (min-width:1025px){
+            .home-header{max-width:1280px;margin:0 auto;width:100%;box-sizing:border-box}
+            .gallery-container{grid-template-columns:repeat(auto-fill,minmax(230px,1fr));max-width:1280px}
+            .editor-header-bar{left:50%;right:auto;transform:translateX(-50%);width:min(1100px,calc(100dvw - 48px));box-sizing:border-box}
+            .modal-content{width:420px}
+        }
+        /* Short landscape phones: keep toolbar reachable */
+        @media (max-height:480px){
+            .ui-top-center{top:calc(58px + var(--safe-t))}
+            #color-popover{top:calc(64px + var(--safe-t));max-height:calc(100dvh - 80px)}
+            .modal-content{max-height:100%}
+        }
+
         @media (prefers-reduced-motion:reduce){
             *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
             .fab-add:hover,.canvas-card:hover{transform:none}
