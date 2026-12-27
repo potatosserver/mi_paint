@@ -2169,7 +2169,7 @@
                 if (App.mode !== 'laser' && !isPointAllowed(currentP)) { if (App.mode === 'pen' && App.currentPath) finalizeStroke(); return; }
                 if (App.mode === 'pen' && App.currentPath) { 
                     if (App.penDrawMode === 'line') { const pt = view.viewToProject(new Point(e.clientX, e.clientY)); const start = App.currentPoints[0]; App.currentPoints = [start, { x: pt.x, y: pt.y, pressure: 0.5 }]; } 
-                    else { const minDist = 2.5 / view.zoom; rawEvents.forEach(evt => { const pt = view.viewToProject(new Point(evt.clientX, evt.clientY)); let pressure = getInputPressure(evt, pt, lastP, App.lastPointTime); if (App.lastPressure != null) pressure = App.lastPressure + (pressure - App.lastPressure) * 0.35; App.lastRawPoint = { x: pt.x, y: pt.y, pressure: pressure }; const last = App.currentPoints[App.currentPoints.length - 1]; if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= minDist) { App.currentPoints.push({ x: pt.x, y: pt.y, pressure: pressure }); App.lastPressure = pressure; } App.lastPointTime = Date.now(); }); }
+                    else { const minDist = 3.5 / view.zoom; rawEvents.forEach(evt => { let pt = view.viewToProject(new Point(evt.clientX, evt.clientY)); if (App.lastSmoothPoint) { pt = new Point(App.lastSmoothPoint.x + (pt.x - App.lastSmoothPoint.x) * 0.45, App.lastSmoothPoint.y + (pt.y - App.lastSmoothPoint.y) * 0.45); } App.lastSmoothPoint = { x: pt.x, y: pt.y }; let pressure = getInputPressure(evt, pt, lastP, App.lastPointTime); if (App.lastPressure != null) pressure = App.lastPressure + (pressure - App.lastPressure) * 0.35; App.lastRawPoint = { x: pt.x, y: pt.y, pressure: pressure }; const last = App.currentPoints[App.currentPoints.length - 1]; if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= minDist) { App.currentPoints.push({ x: pt.x, y: pt.y, pressure: pressure }); App.lastPressure = pressure; } App.lastPointTime = Date.now(); }); }
                     App.predictedPoint = null;
                     if (App.penDrawMode !== 'line' && e.getPredictedEvents) {
                         const preds = e.getPredictedEvents();
@@ -2208,7 +2208,7 @@
 
         function startPenStroke(point, pressure) { 
             ensurePaintLayer(); clearLasso(); let p = pressure; if (App.penDrawMode === 'line') p = 0.5;
-            App.currentPoints = [{ x: point.x, y: point.y, pressure: p }]; App.lastPressure = p; App.lastRawPoint = null; App.strokeSegStart = 0; App.frozenSegPaths = []; 
+            App.currentPoints = [{ x: point.x, y: point.y, pressure: p }]; App.lastPressure = p; App.lastRawPoint = null; App.strokeSegStart = 0; App.frozenSegPaths = []; App.lastSmoothPoint = { x: point.x, y: point.y }; 
             App.currentPath = new Path({ fillColor: App.strokeColor, opacity: App.strokeOpacity, blendMode: App.penType === 'highlighter' ? 'multiply' : 'normal', insert: true }); 
             App.currentPath.fillRule = 'nonzero';
         }
@@ -2218,9 +2218,9 @@
         }
         function strokeOptions(isFirst, isFinal) {
             const size = Settings.fixedScreenWidth ? App.strokeWidth / view.zoom : App.strokeWidth;
-            let options = { size, start: { taper: 0, cap: true }, end: { taper: 0, cap: true }, simulatePressure: false, streamline: 0.65 };
+            let options = { size, start: { taper: 0, cap: true }, end: { taper: 0, cap: true }, simulatePressure: false, streamline: 0.5 };
             if (App.penDrawMode === 'line') { options.thinning = 0; options.smoothing = 0; options.streamline = 0; options.easing = (t) => t; }
-            else if (App.penType === 'fountain') { options.thinning = 0.8; options.smoothing = 0.65; if (isFirst) options.start = { taper: size * 1.2, cap: true }; if (isFinal) options.end = { taper: size * 1.2, cap: true }; }
+            else if (App.penType === 'fountain') { options.thinning = 0.8; options.smoothing = 0.6; if (isFirst) options.start = { taper: size * 1.2, cap: true }; if (isFinal) options.end = { taper: size * 1.2, cap: true }; }
             else options.thinning = 0;
             return options;
         }
@@ -2228,7 +2228,7 @@
         // only the active tail segment is recomputed; frozen segment outlines are fixed.
         function freezeSegmentsIfNeeded() {
             if (App.penDrawMode === 'line') return;
-            const FREEZE = 24, OVERLAP = 4;
+            const FREEZE = 10, OVERLAP = 3;
             while (App.currentPoints.length - App.strokeSegStart > FREEZE + OVERLAP) {
                 const segPts = App.currentPoints.slice(App.strokeSegStart, App.strokeSegStart + FREEZE);
                 const outline = getStroke(segPts, strokeOptions(App.strokeSegStart === 0, false));
