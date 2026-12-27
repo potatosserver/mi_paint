@@ -67,7 +67,7 @@
             justify-content: space-between; 
             background: var(--m3-surface-container); 
         }
-        .home-title { font-size: 24px; font-weight: 700; color: var(--m3-on-surface); display: flex; align-items: center; gap: 12px; }
+        .home-title { white-space:nowrap; flex-shrink:0; font-size: 24px; font-weight: 700; color: var(--m3-on-surface); display: flex; align-items: center; gap: 12px; }
         .gallery-container { padding: 24px; display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 24px; max-width: 1200px; margin: 0 auto; width: 100%; box-sizing: border-box; }
         
         .canvas-card { 
@@ -462,7 +462,8 @@
         }
         /* Compact <600px: phone */
         @media (max-width:599px){
-            .home-title{font-size:24px}
+            .home-title{font-size:20px;gap:8px}
+            .home-actions .btn-text{padding:8px 6px;font-size:13px;white-space:nowrap}
             .home-header{padding:calc(16px + var(--safe-t)) calc(16px + var(--safe-r)) 4px calc(16px + var(--safe-l));gap:8px}
             .home-actions{gap:2px;flex-shrink:0}
             .gallery-container{grid-template-columns:1fr;padding:16px calc(16px + var(--safe-r)) calc(110px + var(--safe-b)) calc(16px + var(--safe-l));gap:16px}
